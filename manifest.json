@@ -1,9 +1,9 @@
 {
   "id": "interface-tweaks",
   "name": "Interface tweaks",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "minAppVersion": "1.5.0",
-  "description": "Hides parts of the interface, each with its own toggle: the help button next to settings (bottom left), and the backlinks, properties and sync items in the status bar.",
+  "description": "Small interface tweaks for this vault, each with its own toggle.",
   "author": "Tudor",
   "isDesktopOnly": false
 }
