@@ -270,6 +270,11 @@ const GROUPS = [
         desc: "The question mark next to the settings gear, bottom left.",
         css: hide(".workspace-drawer-vault-actions > .clickable-icon:first-child"),
       },
+      {
+        key: "ribbonSettingsButton",
+        name: "Settings button in the ribbon",
+        desc: "A sliders icon in the left ribbon that opens these settings.",
+      },
     ],
   },
   {
@@ -345,6 +350,15 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.registerEvent(this.app.workspace.on("file-open", () => this.markMocAll()));
     this.registerEvent(this.app.metadataCache.on("changed", () => this.markMocAll()));
     this.addSettingTab(new InterfaceTweaksTab(this.app, this));
+    // Ribbon button (left bar) that opens this plugin's settings tab. app.setting
+    // is internal; open() + openTabById(id) is how Obsidian 1.15.0's own app.js
+    // opens a given tab (2026-11-07). Added once (Obsidian removes it on
+    // unload); the toggle only shows or hides it, in apply().
+    this.ribbonEl = this.addRibbonIcon("sliders-horizontal", "Interface tweaks settings", () => {
+      this.app.setting.open();
+      this.app.setting.openTabById(this.manifest.id);
+    });
+    this.ribbonEl.style.display = this.settings.ribbonSettingsButton ? "" : "none";
   }
 
   applyCss() {
@@ -371,6 +385,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.settings.sideFiguresFullRender) this.patchAll();
     else this.unpatchAll();
     this.markMocAll();
+    if (this.ribbonEl) this.ribbonEl.style.display = this.settings.ribbonSettingsButton ? "" : "none";
   }
 
   async save() {
