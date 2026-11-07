@@ -1,6 +1,6 @@
 {
   "id": "interface-tweaks",
-  "name": "Interface tweaks",
+  "name": "Interface Tweaks",
   "version": "2.2.0",
   "minAppVersion": "1.5.0",
   "description": "Small interface tweaks for this vault, each with its own toggle.",

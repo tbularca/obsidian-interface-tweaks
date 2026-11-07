@@ -1,5 +1,5 @@
-/* Interface tweaks (2026-11-07): our own Obsidian tweaks in one plugin,
-   each with a toggle in Settings > Interface tweaks, grouped by category.
+/* Interface Tweaks (2026-11-07): our own Obsidian tweaks in one plugin,
+   each with a toggle in Settings > Interface Tweaks, grouped by category.
    Merged from the reading-view-tweaks plugin (2026-11-06), the CSS snippets
    side-figures, compact-math and text-width (2026-11-04..07) and the hide
    toggles.
@@ -480,7 +480,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     // is internal; open() + openTabById(id) is how Obsidian 1.15.0's own app.js
     // opens a given tab (2026-11-07). Added once (Obsidian removes it on
     // unload); the toggle only shows or hides it, in apply().
-    this.ribbonEl = this.addRibbonIcon("sliders-horizontal", "Interface tweaks settings", () => {
+    this.ribbonEl = this.addRibbonIcon("sliders-horizontal", "Interface Tweaks settings", () => {
       this.app.setting.open();
       this.app.setting.openTabById(this.manifest.id);
     });
