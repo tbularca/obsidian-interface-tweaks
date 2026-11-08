@@ -480,7 +480,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     // is internal; open() + openTabById(id) is how Obsidian 1.15.0's own app.js
     // opens a given tab (2026-11-07). Added once (Obsidian removes it on
     // unload); the toggle only shows or hides it, in apply().
-    this.ribbonEl = this.addRibbonIcon("sliders-horizontal", "Interface Tweaks settings", () => {
+    this.ribbonEl = this.addRibbonIcon("sliders-horizontal", "Interface tweaks settings", () => {
       this.app.setting.open();
       this.app.setting.openTabById(this.manifest.id);
     });
