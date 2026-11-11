@@ -27,6 +27,9 @@
    default. renderExtraMinPx is an internal field, not public API: if an update
    renames it, the tweak does nothing (the jumps come back, nothing breaks).
 
+   Font size button (2026-11-11): a status bar button that opens a slider
+   for Obsidian's own font size; details above class FontSizeButton.
+
    MOC notes left-aligned: notes tagged moc get the class moc-note on their
    view. Frontmatter tags give no CSS class on their own; the tag is read from
    the frontmatter in the metadata cache (tags: a list or a single string).
@@ -63,7 +66,7 @@
      last: the core plugins recreate their side leaf (initLeaf ->
      ensureSideLeaf), so the header is hidden instead. If the hidden tab is
      the active one, its pane stays visible until another tab is clicked. */
-const { Plugin, PluginSettingTab, Setting, MarkdownView, debounce } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownView, debounce, setIcon } = require("obsidian");
 
 const KEEP_ALL = 1e7; // px: larger than any note, so nothing is detached
 const SIDE_FIGURE = /\|(left|right)\]\]/;
@@ -218,6 +221,19 @@ const CSS_COMPACT_MATH = (s) => `
 }
 `;
 
+/* Compact prose in Reading view (2026-11-11). Same cause as above: with side
+   figures on, the 1rem margins of two prose paragraphs add up to 2rem instead
+   of merging, so short one-line paragraphs (term lists in scan transcriptions)
+   look double-spaced. 0.5rem on each side gives back the 1rem gap Obsidian has
+   without side figures. Paragraphs with inline math keep the compact-math
+   margin: p:has(.math-inline) is more specific than this selector. */
+const CSS_COMPACT_PROSE = (s) => `
+.markdown-rendered p {
+  margin-block-start: ${s.proseParaMargin}rem;
+  margin-block-end: ${s.proseParaMargin}rem;
+}
+`;
+
 /* Text alignment in Reading view (2026-11-07, was the justifiedText toggle of
    2026-11-06): ragged right (straight left edge only) or justified (straight
    left and right edges). Either one combines with the hyphenation tweak, which
@@ -285,6 +301,46 @@ const CSS_SUBTLE_CALLOUTS = (s) => `
 }
 `;
 
+/* Font size button (2026-11-11): the look of the status bar button and of
+   the panel it opens (class FontSizeButton, end of file). Theme variables,
+   so it follows light and dark mode. Present only while the toggle is on. */
+const CSS_FONT_SIZE_PANEL = () => `
+.interface-tweaks-font-button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.interface-tweaks-font-button svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.interface-tweaks-font-panel {
+  position: fixed;
+  z-index: var(--layer-popover);
+  width: 220px;
+  padding: 10px 12px;
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-s);
+  font-size: var(--font-ui-small);
+}
+
+.interface-tweaks-font-panel .interface-tweaks-font-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.interface-tweaks-font-panel input[type="range"] {
+  width: 100%;
+  margin: 8px 0 4px;
+}
+`;
+
 const GROUPS = [
   {
     name: "Reading view",
@@ -312,6 +368,15 @@ const GROUPS = [
         sliders: [
           { key: "mathParaMargin", name: "Margin of paragraphs with inline math", unit: "rem", min: 0, max: 1, step: 0.05, default: 0.3 },
           { key: "mathBlockPad", name: "Padding of $$ formulas", unit: "em", min: 0, max: 1, step: 0.05, default: 0.35 },
+        ],
+      },
+      {
+        key: "compactProse",
+        name: "Compact prose spacing",
+        desc: "Less space between plain paragraphs (paragraphs with inline math follow Compact math spacing).",
+        css: CSS_COMPACT_PROSE,
+        sliders: [
+          { key: "proseParaMargin", name: "Margin of plain paragraphs", unit: "rem", min: 0, max: 1, step: 0.05, default: 0.5 },
         ],
       },
       {
@@ -438,6 +503,12 @@ const GROUPS = [
         desc: "The Editing Toolbar plugin's menu button.",
         css: hide(".status-bar-item.editingToolbar-statusbar-button"),
       },
+      {
+        key: "fontSizeButton",
+        name: "Font size button",
+        desc: "A button with the font size; click it for a slider to drag, click again or elsewhere to collapse it.",
+        css: CSS_FONT_SIZE_PANEL,
+      },
     ],
   },
 ];
@@ -485,6 +556,9 @@ module.exports = class InterfaceTweaks extends Plugin {
       this.app.setting.openTabById(this.manifest.id);
     });
     this.ribbonEl.style.display = this.settings.ribbonSettingsButton ? "" : "none";
+    // Font size button in the status bar: created once, shown or hidden in apply()
+    this.fontSizeButton = new FontSizeButton(this);
+    this.fontSizeButton.setVisible(this.settings.fontSizeButton);
   }
 
   applyCss() {
@@ -512,6 +586,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     else this.unpatchAll();
     this.markMocAll();
     if (this.ribbonEl) this.ribbonEl.style.display = this.settings.ribbonSettingsButton ? "" : "none";
+    if (this.fontSizeButton) this.fontSizeButton.setVisible(this.settings.fontSizeButton);
     const sig = this.hyphSignature();
     if (sig !== this.hyphSig) {
       this.hyphSig = sig;
@@ -621,6 +696,8 @@ module.exports = class InterfaceTweaks extends Plugin {
   }
 
   onunload() {
+    // The status bar item goes away with the plugin; the open panel does not
+    if (this.fontSizeButton) this.fontSizeButton.collapse();
     for (const el of this.styleEls.values()) el.remove();
     this.styleEls.clear();
     this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.classList.remove("moc-note"));
@@ -713,5 +790,123 @@ class InterfaceTweaksTab extends PluginSettingTab {
         }
       }
     }
+  }
+}
+
+/* Font size button in the status bar (2026-11-11).
+
+   The button shows the a-large-small icon (large A, small a) and the current
+   size. A click opens a small panel above it with a slider to drag; a
+   second click on the button, a click anywhere else or Escape collapses it
+   again.
+
+   The size is Obsidian's own Settings > Appearance > Font size. The plugin
+   reads and writes it with app.getBaseFontSize() and app.setBaseFontSize(n),
+   the methods the Appearance slider itself calls (Obsidian 1.15.0 app.js).
+   They are internal, not public API. Obsidian keeps the value per device
+   (localStorage "base-font-size"), clamps it to 10..30 px and defaults to
+   16 px. setBaseFontSize ends in updateFontSize(), which fires the workspace
+   event "css-change"; listening to it keeps the label right when the size is
+   changed in Appearance or with Ctrl + mouse wheel. */
+
+// Same limits and default as Obsidian's Appearance slider (1.15.0 app.js)
+const FONT_SIZE_MIN = 10; // px
+const FONT_SIZE_MAX = 30; // px
+const FONT_SIZE_STEP = 1; // px
+const FONT_SIZE_DEFAULT = 16; // px
+const PANEL_GAP = 6; // px between the panel and the top of the status bar
+const FONT_SIZE_ICON = "a-large-small";
+
+class FontSizeButton {
+  constructor(plugin) {
+    this.app = plugin.app;
+    this.panelEl = null; // the open panel; null while collapsed
+
+    // Obsidian removes a status bar item by itself when the plugin unloads
+    this.buttonEl = plugin.addStatusBarItem();
+    this.buttonEl.classList.add("mod-clickable", "interface-tweaks-font-button");
+    this.buttonEl.setAttribute("aria-label", "Font size");
+    this.buttonEl.addEventListener("click", () => this.toggle());
+    // Lucide icon shipped with Obsidian 1.15.0: a large A next to a small a
+    setIcon(this.buttonEl.createSpan(), FONT_SIZE_ICON);
+    this.sizeEl = this.buttonEl.createSpan(); // the number, set by updateLabel()
+    this.updateLabel();
+
+    plugin.registerEvent(this.app.workspace.on("css-change", () => this.updateLabel()));
+    plugin.registerDomEvent(document, "mousedown", (event) => this.collapseIfOutside(event));
+    plugin.registerDomEvent(document, "keydown", (event) => {
+      if (event.key === "Escape") this.collapse();
+    });
+  }
+
+  // Show or hide the button (the settings toggle); hiding also collapses the panel
+  setVisible(visible) {
+    this.buttonEl.style.display = visible ? "" : "none";
+    if (!visible) this.collapse();
+  }
+
+  currentSize() {
+    return this.app.getBaseFontSize();
+  }
+
+  // Button text and, while the panel is open, its title and slider
+  updateLabel() {
+    const size = this.currentSize();
+    this.sizeEl.setText(String(size));
+    if (!this.panelEl) return;
+    this.titleEl.setText(`Font size: ${size} px`);
+    this.sliderEl.value = String(size);
+  }
+
+  setSize(size) {
+    this.app.setBaseFontSize(size); // also fires css-change, which calls updateLabel()
+  }
+
+  toggle() {
+    if (this.panelEl) this.collapse();
+    else this.expand();
+  }
+
+  expand() {
+    this.panelEl = document.body.createDiv({ cls: "interface-tweaks-font-panel" });
+
+    const row = this.panelEl.createDiv({ cls: "interface-tweaks-font-row" });
+    this.titleEl = row.createSpan();
+    const resetEl = row.createEl("button", { text: `Reset (${FONT_SIZE_DEFAULT})` });
+    resetEl.addEventListener("click", () => this.setSize(FONT_SIZE_DEFAULT));
+
+    // The class "slider" gives the input Obsidian's own slider look
+    this.sliderEl = this.panelEl.createEl("input", { cls: "slider" });
+    this.sliderEl.type = "range";
+    this.sliderEl.min = String(FONT_SIZE_MIN);
+    this.sliderEl.max = String(FONT_SIZE_MAX);
+    this.sliderEl.step = String(FONT_SIZE_STEP);
+    // "input" fires on every step of the drag, so the text resizes live
+    this.sliderEl.addEventListener("input", () => this.setSize(Number(this.sliderEl.value)));
+
+    this.updateLabel();
+    this.placePanel();
+  }
+
+  // Above the button, right edges aligned, so the panel never leaves the window
+  placePanel() {
+    const rect = this.buttonEl.getBoundingClientRect();
+    this.panelEl.style.bottom = `${window.innerHeight - rect.top + PANEL_GAP}px`;
+    this.panelEl.style.right = `${window.innerWidth - rect.right}px`;
+  }
+
+  collapse() {
+    if (!this.panelEl) return;
+    this.panelEl.remove();
+    this.panelEl = null;
+  }
+
+  // A click outside both the panel and the button closes the panel. The
+  // button is excluded because its own click handler toggles it.
+  collapseIfOutside(event) {
+    if (!this.panelEl) return;
+    if (this.panelEl.contains(event.target)) return;
+    if (this.buttonEl.contains(event.target)) return;
+    this.collapse();
   }
 }
