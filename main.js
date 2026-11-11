@@ -65,11 +65,22 @@
      outgoing-link, all-properties, file-properties). Closing the tab does not
      last: the core plugins recreate their side leaf (initLeaf ->
      ensureSideLeaf), so the header is hidden instead. If the hidden tab is
-     the active one, its pane stays visible until another tab is clicked. */
+     the active one, its pane stays visible until another tab is clicked.
+
+   ## Files and checking a change
+
+   Settings are read and written with loadData() / saveData(): the file
+   data.json beside this one. The settings keys are the `key` fields of the
+   GROUPS table.
+
+   There is no node on this machine. `gjs main.js` parses the whole file
+   before running it: a SyntaxError means broken code, while
+   "ReferenceError: require is not defined" means the syntax is fine. */
 const { Plugin, PluginSettingTab, Setting, MarkdownView, debounce, setIcon } = require("obsidian");
 
 const KEEP_ALL = 1e7; // px: larger than any note, so nothing is detached
-const SIDE_FIGURE = /\|(left|right)\]\]/;
+const SIDE_FIGURE = /\|(left|right)\]\]/; // the end of ![[fig|left]] or ![[fig|right]] in a note's text
+// CSS builder of a hide toggle: the rule that hides whatever the selector matches
 const hide = (selector) => () => `${selector} { display: none !important; }`;
 
 /* ---- Hyphenation: patterns and Liang's algorithm (see the header) ---- */
@@ -82,59 +93,114 @@ const HYPH_EN_EXC = "as-so-ciate as-so-ciates dec-li-na-tion oblig-a-tory phil-a
 const SHY = "\u00AD";
 const FOLD_RO = { "ă": "a", "â": "a", "î": "i", "ș": "s", "ş": "s", "ț": "t", "ţ": "t" };
 
+// Matches every letter FOLD_RO replaces
+const RO_DIACRITIC = new RegExp("[" + Object.keys(FOLD_RO).join("") + "]", "g");
+
+/* Split a TeX pattern such as "a3ic" into its letters ("aic") and the break
+   value of every gap: before the first letter, between letters and after the
+   last one ([0, 3, 0, 0]). A gap without a digit has the value 0. */
+function parsePattern(pattern) {
+  let letters = "";
+  const breakValues = [0];
+  for (const char of pattern) {
+    if (char >= "0" && char <= "9") {
+      breakValues[breakValues.length - 1] = Number(char);
+    } else {
+      letters += char;
+      breakValues.push(0);
+    }
+  }
+  return { letters, breakValues };
+}
+
+/* Break positions of an exception word such as "ta-ble": the number of
+   letters before each "-" ([2]). */
+function parseException(exceptionWord) {
+  const breakPositions = [];
+  let letterCount = 0;
+  for (const char of exceptionWord) {
+    if (char === "-") {
+      breakPositions.push(letterCount);
+    } else {
+      letterCount += 1;
+    }
+  }
+  return breakPositions;
+}
+
 /* Liang's algorithm, as in TeX: every pattern that occurs in ".word." raises
    the numbers between its letters to its own; an odd number allows a break. */
 class Hyphenator {
-  constructor(patterns, exceptions, left, right, fold) {
-    this.left = left;
-    this.right = right;
-    this.fold = fold;
-    this.pats = new Map();
-    this.maxLen = 0;
-    for (const p of patterns.split(" ")) {
-      let letters = "";
-      const pts = [0];
-      for (const ch of p) {
-        if (ch >= "0" && ch <= "9") pts[pts.length - 1] = +ch;
-        else { letters += ch; pts.push(0); }
-      }
-      this.pats.set(letters, pts);
-      this.maxLen = Math.max(this.maxLen, letters.length);
+  /* patterns: TeX patterns separated by spaces. exceptions: words separated
+     by spaces, with "-" at their only allowed breaks ("" for none).
+     minLeft, minRight: fewest letters before the first and after the last
+     break. foldDiacritics: look words up with FOLD_RO applied. */
+  constructor(patterns, exceptions, minLeft, minRight, foldDiacritics) {
+    this.minLeft = minLeft;
+    this.minRight = minRight;
+    this.foldDiacritics = foldDiacritics;
+
+    // letters of a pattern -> its break values
+    this.patterns = new Map();
+    this.longestPattern = 0;
+    for (const pattern of patterns.split(" ")) {
+      const { letters, breakValues } = parsePattern(pattern);
+      this.patterns.set(letters, breakValues);
+      this.longestPattern = Math.max(this.longestPattern, letters.length);
     }
-    this.exc = new Map();
-    for (const e of (exceptions ? exceptions.split(" ") : [])) {
-      const breaks = [];
-      let n = 0;
-      for (const ch of e) { if (ch === "-") breaks.push(n); else n++; }
-      this.exc.set(e.replace(/-/g, ""), breaks);
+
+    // exception word without its "-" -> its break positions
+    this.exceptions = new Map();
+    const exceptionWords = exceptions ? exceptions.split(" ") : [];
+    for (const exceptionWord of exceptionWords) {
+      this.exceptions.set(exceptionWord.replace(/-/g, ""), parseException(exceptionWord));
     }
   }
 
-  // Positions m where a break may go before word[m]
+  // Positions where a break may go; a position m means "before word[m]"
   breaks(word) {
-    let w = word.toLowerCase();
-    if (this.fold) w = w.replace(/[ăâîșşțţ]/g, (c) => FOLD_RO[c]);
-    if (w.length !== word.length) return [];
-    if (this.exc.has(w)) return this.exc.get(w);
-    const d = "." + w + ".";
-    const points = new Array(d.length + 1).fill(0);
-    for (let i = 0; i < d.length; i++) {
-      for (let j = i + 1; j <= Math.min(d.length, i + this.maxLen); j++) {
-        const pts = this.pats.get(d.slice(i, j));
-        if (!pts) continue;
-        for (let k = 0; k < pts.length; k++) if (pts[k] > points[i + k]) points[i + k] = pts[k];
+    let lowered = word.toLowerCase();
+    if (this.foldDiacritics) {
+      lowered = lowered.replace(RO_DIACRITIC, (letter) => FOLD_RO[letter]);
+    }
+    // The positions below index into `lowered`: useless if it is not as long as the word
+    if (lowered.length !== word.length) return [];
+    if (this.exceptions.has(lowered)) return this.exceptions.get(lowered);
+
+    // gapValues[n] is the highest break value any pattern gives the gap before dotted[n]
+    const dotted = "." + lowered + ".";
+    const gapValues = new Array(dotted.length + 1).fill(0);
+    for (let start = 0; start < dotted.length; start++) {
+      const lastEnd = Math.min(dotted.length, start + this.longestPattern);
+      for (let end = start + 1; end <= lastEnd; end++) {
+        const breakValues = this.patterns.get(dotted.slice(start, end));
+        if (!breakValues) continue;
+        for (let offset = 0; offset < breakValues.length; offset++) {
+          if (breakValues[offset] > gapValues[start + offset]) {
+            gapValues[start + offset] = breakValues[offset];
+          }
+        }
       }
     }
-    const out = [];
-    for (let m = this.left; m <= w.length - this.right; m++) if (points[m + 1] % 2) out.push(m);
-    return out;
+
+    const positions = [];
+    const lastPosition = lowered.length - this.minRight;
+    for (let position = this.minLeft; position <= lastPosition; position++) {
+      // + 1: the leading "." shifts every letter of the word by one in `dotted`
+      if (gapValues[position + 1] % 2) positions.push(position);
+    }
+    return positions;
   }
 
+  // The word with a soft hyphen at every allowed break
   hyphenate(word) {
-    const b = this.breaks(word);
-    let out = "", last = 0;
-    for (const m of b) { out += word.slice(last, m) + SHY; last = m; }
-    return out + word.slice(last);
+    let hyphenated = "";
+    let pieceStart = 0;
+    for (const position of this.breaks(word)) {
+      hyphenated += word.slice(pieceStart, position) + SHY;
+      pieceStart = position;
+    }
+    return hyphenated + word.slice(pieceStart);
   }
 }
 
@@ -151,7 +217,7 @@ class Hyphenator {
    the same height (the text sits beside its own drawing, not beside the
    previous one); the paragraph inside floats, and the next blocks wrap.
    Inside a callout, float the paragraph holding the figure. */
-const CSS_SIDE_FIGURES = (s) => `
+const CSS_SIDE_FIGURES = (settings) => `
 .markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="left"]),
 .markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="right"]) {
   clear: both;
@@ -164,16 +230,16 @@ const CSS_SIDE_FIGURES = (s) => `
 .markdown-preview-view .callout-content > p:has(.internal-embed[alt="left"]) {
   float: left;
   clear: left;
-  width: ${s.figWidth}%;
-  margin: 0.2em ${s.figGap}em 0.8em 0;
+  width: ${settings.figWidth}%;
+  margin: 0.2em ${settings.figGap}em 0.8em 0;
 }
 
 .markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="right"]) > p,
 .markdown-preview-view .callout-content > p:has(.internal-embed[alt="right"]) {
   float: right;
   clear: right;
-  width: ${s.figWidth}%;
-  margin: 0.2em 0 0.8em ${s.figGap}em;
+  width: ${settings.figWidth}%;
+  margin: 0.2em 0 0.8em ${settings.figGap}em;
 }
 
 .markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="left"]) img,
@@ -210,14 +276,14 @@ const CSS_SIDE_FIGURES = (s) => `
    up 2rem apart. Here: paragraphs holding inline math get a small margin,
    display formulas less padding. Prose paragraphs without math keep their
    1rem, so a prose line next to a math line is still 1.3rem away. */
-const CSS_COMPACT_MATH = (s) => `
+const CSS_COMPACT_MATH = (settings) => `
 .markdown-rendered p:has(.math-inline) {
-  margin-block-start: ${s.mathParaMargin}rem;
-  margin-block-end: ${s.mathParaMargin}rem;
+  margin-block-start: ${settings.mathParaMargin}rem;
+  margin-block-end: ${settings.mathParaMargin}rem;
 }
 
 .markdown-rendered .math-block > mjx-container {
-  padding: ${s.mathBlockPad}em 0;
+  padding: ${settings.mathBlockPad}em 0;
 }
 `;
 
@@ -227,10 +293,10 @@ const CSS_COMPACT_MATH = (s) => `
    look double-spaced. 0.5rem on each side gives back the 1rem gap Obsidian has
    without side figures. Paragraphs with inline math keep the compact-math
    margin: p:has(.math-inline) is more specific than this selector. */
-const CSS_COMPACT_PROSE = (s) => `
+const CSS_COMPACT_PROSE = (settings) => `
 .markdown-rendered p {
-  margin-block-start: ${s.proseParaMargin}rem;
-  margin-block-end: ${s.proseParaMargin}rem;
+  margin-block-start: ${settings.proseParaMargin}rem;
+  margin-block-end: ${settings.proseParaMargin}rem;
 }
 `;
 
@@ -245,7 +311,7 @@ const CSS_COMPACT_PROSE = (s) => `
    |left or |right figure stay left-aligned. Works because
    sideFiguresFullRender keeps those notes fully rendered, so the figure's
    block is always there for the sibling selector. */
-const CSS_ALIGN = (s) => s.textAlign !== "justified" ? `
+const CSS_ALIGN = (settings) => settings.textAlign !== "justified" ? `
 .markdown-preview-view p,
 .markdown-preview-view li {
   text-align: start;
@@ -268,7 +334,7 @@ const CSS_ALIGN = (s) => s.textAlign !== "justified" ? `
 /* MOC notes (tag moc) stay left-aligned (2026-11-07): their lines are short
    link entries, and justifying them only stretches the gaps. They are not
    hyphenated either (in code, hyphenateEl). */
-const CSS_MOC_LEFT = (s) => `
+const CSS_MOC_LEFT = () => `
 .moc-note .markdown-preview-view p,
 .moc-note .markdown-preview-view li {
   text-align: start;
@@ -280,24 +346,25 @@ const CSS_MOC_LEFT = (s) => `
    32px (20px in split panes). Here, a little wider: 750px of text and 28px
    left/right padding; top and bottom stay 32px. Side figures (45% of the
    width) get the most from it. */
-const CSS_WIDER_TEXT = (s) => `
+const CSS_WIDER_TEXT = (settings) => `
 body {
-  --file-line-width: ${s.textWidth}px;
+  --file-line-width: ${settings.textWidth}px;
 }
 
 body .workspace-leaf .markdown-preview-view,
 body .workspace-leaf .markdown-source-view.mod-cm6 .cm-scroller {
-  --file-margins: var(--size-4-8) ${s.sideMargin}px;
+  --file-margins: var(--size-4-8) ${settings.sideMargin}px;
 }
 `;
 
 /* Subtle callouts (both views): worked examples and (!) remarks in a pale
-   gray instead of Obsidian's purple and cyan. */
-const CSS_SUBTLE_CALLOUTS = (s) => `
+   gray instead of Obsidian's purple and cyan. The slider is in percent and
+   the CSS alpha goes from 0 to 1, hence the division by 100. */
+const CSS_SUBTLE_CALLOUTS = (settings) => `
 .callout[data-callout="example"],
 .callout[data-callout="important"] {
   --callout-color: 150, 155, 162;
-  background-color: rgba(150, 155, 162, ${s.calloutBg / 100});
+  background-color: rgba(150, 155, 162, ${settings.calloutBg / 100});
 }
 `;
 
@@ -341,6 +408,21 @@ const CSS_FONT_SIZE_PANEL = () => `
 }
 `;
 
+/* Every tweak, grouped as in the settings tab. The settings tab, the defaults
+   and the <style> elements are all built from this table, so a new tweak is
+   one new item here (plus its CSS builder or its code).
+
+   An item:
+   - key: its name in the settings (data.json);
+   - name, desc: the texts of its row in the settings tab;
+   - type: "dropdown" for a choice from `options` (value: label); without a
+     type the item is an on/off toggle;
+   - default: the dropdown's starting option; for a toggle, `false` starts it
+     off (a toggle without `default` starts on);
+   - css: a function (settings) => CSS text, in the page while the item is on;
+   - sliders, texts: numbers and text fields shown under the toggle while it
+     is on, each with its own key, name and default (a slider also unit, min,
+     max, step; a text field also desc). */
 const GROUPS = [
   {
     name: "Reading view",
@@ -513,126 +595,164 @@ const GROUPS = [
   },
 ];
 
-const ITEMS = GROUPS.flatMap((g) => g.items);
+const ITEMS = GROUPS.flatMap((group) => group.items);
+
+// The sliders and text fields shown under an item's toggle
+const subSettings = (item) => [...(item.sliders || []), ...(item.texts || [])];
+
+/* Default value of every settings key: a dropdown starts on its `default`
+   option, a toggle is on unless its item says `default: false`, a slider or
+   a text field has its own `default`. */
 const DEFAULTS = Object.fromEntries([
-  ...ITEMS.map((i) => [i.key, i.type === "dropdown" ? i.default : i.default !== false]),
-  ...ITEMS.flatMap((i) => [...(i.sliders || []), ...(i.texts || [])].map((sub) => [sub.key, sub.default])),
+  ...ITEMS.map((item) => [item.key, item.type === "dropdown" ? item.default : item.default !== false]),
+  ...ITEMS.flatMap((item) => subSettings(item).map((sub) => [sub.key, sub.default])),
 ]);
 
-// Text the hyphenator leaves alone
-const HYPH_SKIP = "code, pre, kbd, .math, mjx-container, svg, a.external-link, h1, h2, h3, h4, h5, h6, .callout-title, .metadata-container, .frontmatter";
+// Text the hyphenator leaves alone: a selector list for Element.closest()
+const HYPH_SKIP = [
+  "code",
+  "pre",
+  "kbd",
+  ".math",
+  "mjx-container",
+  "svg",
+  "a.external-link",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  ".callout-title",
+  ".metadata-container",
+  ".frontmatter",
+].join(", ");
+
+const STYLE_ID_PREFIX = "interface-tweaks-"; // id of a tweak's <style> = prefix + its key
+const RERENDER_DELAY_MS = 400; // wait for a slider drag to settle before re-rendering
+const MOC_TAG = "moc";
+const MOC_CLASS = "moc-note"; // the class CSS_MOC_LEFT selects
+
+/* Settings saved by 2.1.0 had a justifiedText toggle; 2.2.0 has the textAlign
+   dropdown. Carry the old choice over, then drop the old key. */
+function migrateOldSettings(data) {
+  if ("justifiedText" in data && !("textAlign" in data)) {
+    data.textAlign = data.justifiedText ? "justified" : "ragged";
+  }
+  delete data.justifiedText;
+}
+
+// The text nodes under el, collected before any of them is changed
+function textNodesOf(el) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  while (walker.nextNode()) textNodes.push(walker.currentNode);
+  return textNodes;
+}
+
+// A capital after the first letter means an acronym or a name like OSPFv3
+const hasInnerCapital = (word) => /\p{Lu}/u.test(word.slice(1));
+
+/* The side figures tweak needs two internal fields of the Reading view
+   renderer. If an Obsidian update renames them, the renderer is left alone. */
+function isPatchable(renderer) {
+  return typeof renderer.renderExtraMinPx === "number" && typeof renderer.set === "function";
+}
 
 module.exports = class InterfaceTweaks extends Plugin {
+  // Start: load the settings, then set up every tweak
   async onload() {
     const data = (await this.loadData()) || {};
-    // 2.1.0 had a justifiedText toggle; 2.2.0 has the textAlign dropdown
-    if ("justifiedText" in data && !("textAlign" in data)) data.textAlign = data.justifiedText ? "justified" : "ragged";
-    delete data.justifiedText;
+    migrateOldSettings(data);
     this.settings = Object.assign({}, DEFAULTS, data);
-    this.patched = new Set();
+    this.patchedRenderers = new Set(); // renderers changed by patchRenderer()
     this.styleEls = new Map(); // key -> <style>, only for tweaks that are on
 
-    this.hyph = {
-      ro: new Hyphenator(HYPH_RO, "", 2, 2, true),
-      en: new Hyphenator(HYPH_EN, HYPH_EN_EXC, 2, 3, false),
-    };
-    this.registerMarkdownPostProcessor((el, ctx) => this.hyphenateEl(el, ctx.sourcePath));
-    // A setting change re-renders the open notes: on adds soft hyphens, off removes them
-    this.rerenderSoon = debounce(() => this.rerenderAll(), 400, true);
-    this.hyphSig = this.hyphSignature();
+    this.setUpHyphenation();
 
     this.applyCss();
     this.app.workspace.onLayoutReady(() => this.apply());
-    this.registerEvent(this.app.workspace.on("layout-change", () => { this.patchAll(); this.markMocAll(); }));
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        this.patchAll();
+        this.markMocAll();
+      })
+    );
     this.registerEvent(this.app.workspace.on("file-open", () => this.markMocAll()));
     this.registerEvent(this.app.metadataCache.on("changed", () => this.markMocAll()));
     this.addSettingTab(new InterfaceTweaksTab(this.app, this));
-    // Ribbon button (left bar) that opens this plugin's settings tab. app.setting
-    // is internal; open() + openTabById(id) is how Obsidian 1.15.0's own app.js
-    // opens a given tab (2026-11-07). Added once (Obsidian removes it on
-    // unload); the toggle only shows or hides it, in apply().
-    this.ribbonEl = this.addRibbonIcon("sliders-horizontal", "Interface tweaks settings", () => {
-      this.app.setting.open();
-      this.app.setting.openTabById(this.manifest.id);
-    });
-    this.ribbonEl.style.display = this.settings.ribbonSettingsButton ? "" : "none";
+
+    this.addRibbonButton();
     // Font size button in the status bar: created once, shown or hidden in apply()
     this.fontSizeButton = new FontSizeButton(this);
     this.fontSizeButton.setVisible(this.settings.fontSizeButton);
   }
 
+  setUpHyphenation() {
+    // The numbers: fewest letters before the first and after the last break (see the header)
+    this.hyphenators = {
+      ro: new Hyphenator(HYPH_RO, "", 2, 2, true),
+      en: new Hyphenator(HYPH_EN, HYPH_EN_EXC, 2, 3, false),
+    };
+    this.registerMarkdownPostProcessor((el, context) => this.hyphenateEl(el, context.sourcePath));
+    // A setting change re-renders the open notes: on adds soft hyphens, off removes them
+    this.rerenderSoon = debounce(() => this.rerenderAll(), RERENDER_DELAY_MS, true);
+    this.lastHyphSignature = this.hyphSignature();
+  }
+
+  /* Ribbon button (left bar) that opens this plugin's settings tab. app.setting
+     is internal; open() + openTabById(id) is how Obsidian 1.15.0's own app.js
+     opens a given tab (2026-11-07). Added once (Obsidian removes it on
+     unload); the toggle only shows or hides it, in apply(). */
+  addRibbonButton() {
+    this.ribbonEl = this.addRibbonIcon("sliders-horizontal", "Interface tweaks settings", () => {
+      this.app.setting.open();
+      this.app.setting.openTabById(this.manifest.id);
+    });
+    this.updateRibbonButton();
+  }
+
+  updateRibbonButton() {
+    if (!this.ribbonEl) return;
+    this.ribbonEl.style.display = this.settings.ribbonSettingsButton ? "" : "none";
+  }
+
+  // Add, refresh or remove the <style> element of every tweak that has CSS
   applyCss() {
-    for (const i of ITEMS) {
-      if (!i.css) continue;
-      let el = this.styleEls.get(i.key);
-      if (this.settings[i.key]) {
-        if (!el) {
-          el = document.createElement("style");
-          el.id = "interface-tweaks-" + i.key;
-          document.head.appendChild(el);
-          this.styleEls.set(i.key, el);
+    for (const item of ITEMS) {
+      if (!item.css) continue;
+      let styleEl = this.styleEls.get(item.key);
+      if (this.settings[item.key]) {
+        if (!styleEl) {
+          styleEl = document.createElement("style");
+          styleEl.id = STYLE_ID_PREFIX + item.key;
+          document.head.appendChild(styleEl);
+          this.styleEls.set(item.key, styleEl);
         }
-        el.textContent = i.css(this.settings); // rebuilt every time, so slider values apply at once
-      } else if (el) {
-        el.remove();
-        this.styleEls.delete(i.key);
+        styleEl.textContent = item.css(this.settings); // rebuilt every time, so slider values apply at once
+      } else if (styleEl) {
+        styleEl.remove();
+        this.styleEls.delete(item.key);
       }
     }
   }
 
+  // Bring every tweak in line with the current settings
   apply() {
     this.applyCss();
-    if (this.settings.sideFiguresFullRender) this.patchAll();
-    else this.unpatchAll();
+    if (this.settings.sideFiguresFullRender) {
+      this.patchAll();
+    } else {
+      this.unpatchAll();
+    }
     this.markMocAll();
-    if (this.ribbonEl) this.ribbonEl.style.display = this.settings.ribbonSettingsButton ? "" : "none";
+    this.updateRibbonButton();
     if (this.fontSizeButton) this.fontSizeButton.setVisible(this.settings.fontSizeButton);
-    const sig = this.hyphSignature();
-    if (sig !== this.hyphSig) {
-      this.hyphSig = sig;
+
+    const signature = this.hyphSignature();
+    if (signature !== this.lastHyphSignature) {
+      this.lastHyphSignature = signature;
       this.rerenderSoon();
-    }
-  }
-
-  // ---- Hyphenation ----
-
-  hyphSignature() {
-    const s = this.settings;
-    return JSON.stringify([s.hyphenation, s.hyphMinWord, s.englishFolders, s.mocLeftAlign]);
-  }
-
-  rerenderAll() {
-    this.app.workspace.iterateAllLeaves((leaf) => {
-      const view = leaf.view;
-      if (view instanceof MarkdownView && view.previewMode) view.previewMode.rerender(true);
-    });
-  }
-
-  isEnglish(path) {
-    return String(this.settings.englishFolders || "")
-      .split(",")
-      .map((f) => f.trim().replace(/^\/+|\/+$/g, ""))
-      .filter(Boolean)
-      .some((f) => path.startsWith(f + "/"));
-  }
-
-  hyphenateEl(el, path) {
-    if (!this.settings.hyphenation || !path) return;
-    if (this.settings.mocLeftAlign) {
-      const file = this.app.vault.getAbstractFileByPath(path);
-      if (file && this.isMoc(file)) return;
-    }
-    const h = this.isEnglish(path) ? this.hyph.en : this.hyph.ro;
-    const word = new RegExp(`\\p{L}{${this.settings.hyphMinWord},}`, "gu");
-    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode);
-    for (const n of nodes) {
-      if (!n.parentElement || n.parentElement.closest(HYPH_SKIP)) continue;
-      const t = n.nodeValue;
-      // A capital after the first letter means an acronym or a name like OSPFv3
-      const nt = t.replace(word, (w) => (/\p{Lu}/u.test(w.slice(1)) ? w : h.hyphenate(w)));
-      if (nt !== t) n.nodeValue = nt;
     }
   }
 
@@ -641,66 +761,134 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.apply();
   }
 
-  // ---- Left-align MOC notes: the class moc-note ----
+  // ---- Hyphenation ----
 
-  markMocAll() {
-    const on = !!this.settings.mocLeftAlign;
+  // The settings that decide where soft hyphens go; apply() re-renders when this changes
+  hyphSignature() {
+    const settings = this.settings;
+    return JSON.stringify([
+      settings.hyphenation,
+      settings.hyphMinWord,
+      settings.englishFolders,
+      settings.mocLeftAlign,
+    ]);
+  }
+
+  // Render every open note again in Reading view, which runs the post-processor again
+  rerenderAll() {
     this.app.workspace.iterateAllLeaves((leaf) => {
       const view = leaf.view;
-      if (!(view instanceof MarkdownView)) return;
-      view.containerEl.classList.toggle("moc-note", on && !!view.file && this.isMoc(view.file));
+      if (view instanceof MarkdownView && view.previewMode) view.previewMode.rerender(true);
     });
   }
 
+  // True for a note inside one of the folders of the English folders setting
+  isEnglish(path) {
+    return String(this.settings.englishFolders || "")
+      .split(",")
+      .map((folder) => folder.trim().replace(/^\/+|\/+$/g, ""))
+      .filter(Boolean)
+      .some((folder) => path.startsWith(folder + "/"));
+  }
+
+  // Markdown post-processor: put soft hyphens into the text of one rendered block
+  hyphenateEl(el, path) {
+    if (!this.settings.hyphenation || !path) return;
+    if (this.settings.mocLeftAlign) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (file && this.isMoc(file)) return;
+    }
+
+    const hyphenator = this.isEnglish(path) ? this.hyphenators.en : this.hyphenators.ro;
+    const longWord = new RegExp(`\\p{L}{${this.settings.hyphMinWord},}`, "gu");
+    for (const textNode of textNodesOf(el)) {
+      if (!textNode.parentElement || textNode.parentElement.closest(HYPH_SKIP)) continue;
+      const text = textNode.nodeValue;
+      const hyphenated = text.replace(longWord, (word) =>
+        hasInnerCapital(word) ? word : hyphenator.hyphenate(word)
+      );
+      if (hyphenated !== text) textNode.nodeValue = hyphenated;
+    }
+  }
+
+  // ---- Left-align MOC notes: the class moc-note ----
+
+  // Set or clear the class on every open note
+  markMocAll() {
+    const enabled = !!this.settings.mocLeftAlign;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView)) return;
+      const isMocNote = enabled && !!view.file && this.isMoc(view.file);
+      view.containerEl.classList.toggle(MOC_CLASS, isMocNote);
+    });
+  }
+
+  // True when the note's frontmatter tags include moc (a list, or one string)
   isMoc(file) {
     const cache = this.app.metadataCache.getFileCache(file);
     let tags = (cache && cache.frontmatter && cache.frontmatter.tags) || [];
     if (!Array.isArray(tags)) tags = String(tags).split(/[ ,]+/);
-    return tags.map((t) => String(t).replace(/^#/, "")).includes("moc");
+    return tags.map((tag) => String(tag).replace(/^#/, "")).includes(MOC_TAG);
   }
 
   // ---- Side figures fully rendered ----
 
+  // Patch the renderer of every open note that is not patched yet
   patchAll() {
     if (!this.settings.sideFiguresFullRender) return;
     this.app.workspace.iterateAllLeaves((leaf) => {
       const view = leaf.view;
       if (!(view instanceof MarkdownView)) return;
-      const r = view.previewMode && view.previewMode.renderer;
-      if (!r || this.patched.has(r) || typeof r.renderExtraMinPx !== "number" || typeof r.set !== "function") return;
-      const defaultPx = r.renderExtraMinPx;
-      const origSet = r.set;
-      const adjust = (text) => {
-        r.renderExtraMinPx = SIDE_FIGURE.test(text || "") ? KEEP_ALL : defaultPx;
-      };
-      // set(text) is called with the note text every time the view loads a file
-      r.set = function (text) {
-        adjust(text);
-        return origSet.call(this, text);
-      };
-      r.tweaksRestore = () => {
-        r.set = origSet;
-        r.renderExtraMinPx = defaultPx;
-        delete r.tweaksRestore;
-        if (typeof r.queueRender === "function") r.queueRender();
-      };
-      this.patched.add(r);
-      adjust(r.text);
-      if (typeof r.queueRender === "function") r.queueRender();
+      const renderer = view.previewMode && view.previewMode.renderer;
+      if (!renderer || this.patchedRenderers.has(renderer) || !isPatchable(renderer)) return;
+      this.patchRenderer(renderer);
     });
   }
 
-  unpatchAll() {
-    for (const r of this.patched) if (r.tweaksRestore) r.tweaksRestore();
-    this.patched.clear();
+  /* Make one renderer keep a note with side figures rendered in full: its
+     render margin becomes KEEP_ALL for such a note and the default for any
+     other, decided again every time a note is loaded into it. */
+  patchRenderer(renderer) {
+    const defaultPx = renderer.renderExtraMinPx;
+    const originalSet = renderer.set;
+    const adjustMargin = (text) => {
+      renderer.renderExtraMinPx = SIDE_FIGURE.test(text || "") ? KEEP_ALL : defaultPx;
+    };
+
+    // set(text) is called with the note text every time the view loads a file
+    renderer.set = function (text) {
+      adjustMargin(text);
+      return originalSet.call(this, text);
+    };
+    // The undo, stored on the renderer for unpatchAll()
+    renderer.tweaksRestore = () => {
+      renderer.set = originalSet;
+      renderer.renderExtraMinPx = defaultPx;
+      delete renderer.tweaksRestore;
+      if (typeof renderer.queueRender === "function") renderer.queueRender();
+    };
+    this.patchedRenderers.add(renderer);
+
+    // The note already open in this view
+    adjustMargin(renderer.text);
+    if (typeof renderer.queueRender === "function") renderer.queueRender();
   }
 
+  unpatchAll() {
+    for (const renderer of this.patchedRenderers) {
+      if (renderer.tweaksRestore) renderer.tweaksRestore();
+    }
+    this.patchedRenderers.clear();
+  }
+
+  // Stop: undo every tweak
   onunload() {
     // The status bar item goes away with the plugin; the open panel does not
     if (this.fontSizeButton) this.fontSizeButton.collapse();
-    for (const el of this.styleEls.values()) el.remove();
+    for (const styleEl of this.styleEls.values()) styleEl.remove();
     this.styleEls.clear();
-    this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.classList.remove("moc-note"));
+    this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.classList.remove(MOC_CLASS));
     this.unpatchAll();
     if (this.settings.hyphenation) {
       this.settings.hyphenation = false; // the post-processor stays registered until unload ends
@@ -709,6 +897,13 @@ module.exports = class InterfaceTweaks extends Plugin {
   }
 };
 
+const SUB_SETTING_INDENT = "2em"; // sliders and text fields sit indented under their toggle
+const TEXT_INPUT_WIDTH = "22em";
+const RESET_ICON = "lucide-rotate-ccw";
+
+/* The Settings > Interface Tweaks tab, drawn from GROUPS: a heading per
+   group, a row per item, and under an item that is on, a row per text field
+   and per slider, each with a reset button. */
 class InterfaceTweaksTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
@@ -718,78 +913,88 @@ class InterfaceTweaksTab extends PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    for (const g of GROUPS) {
-      new Setting(containerEl).setName(g.name).setHeading();
-      for (const i of g.items) {
-        const main = new Setting(containerEl).setName(i.name).setDesc(i.desc);
-        if (i.type === "dropdown") {
-          main.addDropdown((d) =>
-            d.addOptions(i.options).setValue(this.plugin.settings[i.key]).onChange(async (v) => {
-              this.plugin.settings[i.key] = v;
-              await this.plugin.save();
-            })
-          );
-        } else {
-          main.addToggle((t) =>
-            t.setValue(this.plugin.settings[i.key]).onChange(async (v) => {
-              this.plugin.settings[i.key] = v;
-              await this.plugin.save();
-              if (i.sliders || i.texts) this.display(); // show or hide its sub-settings
-            })
-          );
-        }
+    for (const group of GROUPS) {
+      new Setting(containerEl).setName(group.name).setHeading();
+      for (const item of group.items) {
+        this.addMainRow(item);
         // Sub-settings only while the toggle is on, indented under it
-        if (!this.plugin.settings[i.key]) continue;
-        for (const tx of i.texts || []) {
-          const row = new Setting(containerEl).setName(tx.name).setDesc(tx.desc);
-          row.settingEl.style.paddingInlineStart = "2em";
-          row.addText((t) => {
-            t.setValue(this.plugin.settings[tx.key]).onChange(async (v) => {
-              this.plugin.settings[tx.key] = v;
-              await this.plugin.save();
-            });
-            t.inputEl.style.width = "22em";
-          });
-          row.addExtraButton((b) =>
-            b
-              .setIcon("lucide-rotate-ccw")
-              .setTooltip("Reset to default")
-              .onClick(async () => {
-                this.plugin.settings[tx.key] = tx.default;
-                await this.plugin.save();
-                this.display();
-              })
-          );
-        }
-        for (const sl of i.sliders || []) {
-          const label = () => `${sl.name}: ${this.plugin.settings[sl.key]} ${sl.unit}`;
-          const row = new Setting(containerEl).setName(label()).setDesc(`Default: ${sl.default} ${sl.unit}`);
-          row.settingEl.style.paddingInlineStart = "2em";
-          row.addSlider((s) =>
-            s
-              .setLimits(sl.min, sl.max, sl.step)
-              .setValue(this.plugin.settings[sl.key])
-              .setInstant(true)
-              .setDynamicTooltip()
-              .onChange(async (v) => {
-                this.plugin.settings[sl.key] = v;
-                row.setName(label());
-                await this.plugin.save();
-              })
-          );
-          row.addExtraButton((b) =>
-            b
-              .setIcon("lucide-rotate-ccw")
-              .setTooltip("Reset to default")
-              .onClick(async () => {
-                this.plugin.settings[sl.key] = sl.default;
-                await this.plugin.save();
-                this.display();
-              })
-          );
-        }
+        if (!this.plugin.settings[item.key]) continue;
+        for (const textField of item.texts || []) this.addTextRow(textField);
+        for (const slider of item.sliders || []) this.addSliderRow(slider);
       }
     }
+  }
+
+  async setAndSave(key, value) {
+    this.plugin.settings[key] = value;
+    await this.plugin.save();
+  }
+
+  // The item's own row: a dropdown, or else a toggle
+  addMainRow(item) {
+    const row = new Setting(this.containerEl).setName(item.name).setDesc(item.desc);
+    if (item.type === "dropdown") {
+      row.addDropdown((dropdown) =>
+        dropdown
+          .addOptions(item.options)
+          .setValue(this.plugin.settings[item.key])
+          .onChange((value) => this.setAndSave(item.key, value))
+      );
+      return;
+    }
+    row.addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings[item.key]).onChange(async (value) => {
+        await this.setAndSave(item.key, value);
+        if (item.sliders || item.texts) this.display(); // show or hide its sub-settings
+      })
+    );
+  }
+
+  addTextRow(textField) {
+    const row = new Setting(this.containerEl).setName(textField.name).setDesc(textField.desc);
+    row.settingEl.style.paddingInlineStart = SUB_SETTING_INDENT;
+    row.addText((text) => {
+      text
+        .setValue(this.plugin.settings[textField.key])
+        .onChange((value) => this.setAndSave(textField.key, value));
+      text.inputEl.style.width = TEXT_INPUT_WIDTH;
+    });
+    this.addResetButton(row, textField);
+  }
+
+  addSliderRow(slider) {
+    // The row's name shows the current value, so it is rebuilt on every change
+    const label = () => `${slider.name}: ${this.plugin.settings[slider.key]} ${slider.unit}`;
+    const row = new Setting(this.containerEl)
+      .setName(label())
+      .setDesc(`Default: ${slider.default} ${slider.unit}`);
+    row.settingEl.style.paddingInlineStart = SUB_SETTING_INDENT;
+    row.addSlider((control) =>
+      control
+        .setLimits(slider.min, slider.max, slider.step)
+        .setValue(this.plugin.settings[slider.key])
+        .setInstant(true)
+        .setDynamicTooltip()
+        .onChange(async (value) => {
+          this.plugin.settings[slider.key] = value;
+          row.setName(label());
+          await this.plugin.save();
+        })
+    );
+    this.addResetButton(row, slider);
+  }
+
+  // A button that puts a slider or a text field back to its default
+  addResetButton(row, subSetting) {
+    row.addExtraButton((button) =>
+      button
+        .setIcon(RESET_ICON)
+        .setTooltip("Reset to default")
+        .onClick(async () => {
+          await this.setAndSave(subSetting.key, subSetting.default);
+          this.display();
+        })
+    );
   }
 }
 
@@ -845,6 +1050,7 @@ class FontSizeButton {
     if (!visible) this.collapse();
   }
 
+  // Obsidian's font size, in px
   currentSize() {
     return this.app.getBaseFontSize();
   }
@@ -862,11 +1068,16 @@ class FontSizeButton {
     this.app.setBaseFontSize(size); // also fires css-change, which calls updateLabel()
   }
 
+  // A click on the button: open the panel, or close it when it is open
   toggle() {
-    if (this.panelEl) this.collapse();
-    else this.expand();
+    if (this.panelEl) {
+      this.collapse();
+    } else {
+      this.expand();
+    }
   }
 
+  // Build the panel: a title with a reset button, and the slider under them
   expand() {
     this.panelEl = document.body.createDiv({ cls: "interface-tweaks-font-panel" });
 
@@ -895,6 +1106,7 @@ class FontSizeButton {
     this.panelEl.style.right = `${window.innerWidth - rect.right}px`;
   }
 
+  // Remove the panel; does nothing while it is closed
   collapse() {
     if (!this.panelEl) return;
     this.panelEl.remove();
