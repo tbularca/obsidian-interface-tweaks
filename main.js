@@ -30,6 +30,10 @@
    Font size button (2026-11-11): a status bar button that opens a slider
    for Obsidian's own font size; details above class FontSizeButton.
 
+   Zoom button (2026-11-13): a status bar button, shown only while the
+   active tab is a file that is not a note (PDF, image, docx, epub...), that
+   opens a zoom slider for that tab; details above class ZoomButton.
+
    MOC notes left-aligned: notes tagged moc get the class moc-note on their
    view. Frontmatter tags give no CSS class on their own; the tag is read from
    the frontmatter in the metadata cache (tags: a list or a single string).
@@ -408,6 +412,17 @@ const CSS_FONT_SIZE_PANEL = () => `
 }
 `;
 
+/* Zoom button (2026-11-13): the same look as the font size button and panel,
+   under its own class names, so each works while the other's toggle is off. */
+const CSS_ZOOM_PANEL = () =>
+  CSS_FONT_SIZE_PANEL().replaceAll("interface-tweaks-font", "interface-tweaks-zoom") +
+  `
+/* Room between the slider and the preset buttons (2026-11-13: they touched) */
+.interface-tweaks-zoom-panel .interface-tweaks-zoom-row {
+  margin-top: 12px;
+}
+`;
+
 /* Every tweak, grouped as in the settings tab. The settings tab, the defaults
    and the <style> elements are all built from this table, so a new tweak is
    one new item here (plus its CSS builder or its code).
@@ -591,6 +606,12 @@ const GROUPS = [
         desc: "A button with the font size; click it for a slider to drag, click again or elsewhere to collapse it.",
         css: CSS_FONT_SIZE_PANEL,
       },
+      {
+        key: "zoomButton",
+        name: "Zoom button",
+        desc: "Shown only for a PDF, image, docx or other file that is not a note; click it for a zoom slider to drag.",
+        css: CSS_ZOOM_PANEL,
+      },
     ],
   },
 ];
@@ -640,6 +661,8 @@ function migrateOldSettings(data) {
     data.textAlign = data.justifiedText ? "justified" : "ragged";
   }
   delete data.justifiedText;
+  // 2.3.0 briefly opened every file at a saved zoom; dropped the same day (2026-11-13)
+  delete data.zoomValue;
 }
 
 // The text nodes under el, collected before any of them is changed
@@ -686,6 +709,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Font size button in the status bar: created once, shown or hidden in apply()
     this.fontSizeButton = new FontSizeButton(this);
     this.fontSizeButton.setVisible(this.settings.fontSizeButton);
+    // Zoom button: created once; it shows itself only for files that are not notes
+    this.zoomButton = new ZoomButton(this);
+    this.app.workspace.onLayoutReady(() => this.zoomButton.setEnabled(this.settings.zoomButton));
   }
 
   setUpHyphenation() {
@@ -748,6 +774,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.markMocAll();
     this.updateRibbonButton();
     if (this.fontSizeButton) this.fontSizeButton.setVisible(this.settings.fontSizeButton);
+    if (this.zoomButton) this.zoomButton.setEnabled(this.settings.zoomButton);
 
     const signature = this.hyphSignature();
     if (signature !== this.lastHyphSignature) {
@@ -886,6 +913,8 @@ module.exports = class InterfaceTweaks extends Plugin {
   onunload() {
     // The status bar item goes away with the plugin; the open panel does not
     if (this.fontSizeButton) this.fontSizeButton.collapse();
+    // Takes back the CSS zoom of images and other views; a PDF keeps its scale
+    if (this.zoomButton) this.zoomButton.setEnabled(false);
     for (const styleEl of this.styleEls.values()) styleEl.remove();
     this.styleEls.clear();
     this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.classList.remove(MOC_CLASS));
@@ -1094,6 +1123,255 @@ class FontSizeButton {
     this.sliderEl.step = String(FONT_SIZE_STEP);
     // "input" fires on every step of the drag, so the text resizes live
     this.sliderEl.addEventListener("input", () => this.setSize(Number(this.sliderEl.value)));
+
+    this.updateLabel();
+    this.placePanel();
+  }
+
+  // Above the button, right edges aligned, so the panel never leaves the window
+  placePanel() {
+    const rect = this.buttonEl.getBoundingClientRect();
+    this.panelEl.style.bottom = `${window.innerHeight - rect.top + PANEL_GAP}px`;
+    this.panelEl.style.right = `${window.innerWidth - rect.right}px`;
+  }
+
+  // Remove the panel; does nothing while it is closed
+  collapse() {
+    if (!this.panelEl) return;
+    this.panelEl.remove();
+    this.panelEl = null;
+  }
+
+  // A click outside both the panel and the button closes the panel. The
+  // button is excluded because its own click handler toggles it.
+  collapseIfOutside(event) {
+    if (!this.panelEl) return;
+    if (this.panelEl.contains(event.target)) return;
+    if (this.buttonEl.contains(event.target)) return;
+    this.collapse();
+  }
+}
+
+/* Zoom button in the status bar (2026-11-13).
+
+   Shown only while the most recent tab shows a file that is not a note (not
+   .md, and not .canvas, which has its own zoom): PDF, image, docx, epub and
+   the like. It shows the zoom-in icon and the tab's zoom in percent. A click
+   opens a panel with a slider to drag and preset buttons (ZOOM_PRESETS,
+   100% among them, which also takes back a CSS zoom); it closes like
+   the font size panel (the button again, a click elsewhere, Escape).
+
+   PDF tabs: the button sets the scale of PDF.js itself, so the pages are
+   redrawn sharp at the new size. Obsidian 1.15.1 app.js: the "pdf" view keeps
+   PDF.js's PDFViewer at view.viewer.child.pdfViewer.pdfViewer (its own
+   arrow-key handler reads it there); currentScale is the scale as a number
+   (1 = 100%), and every change fires "scalechanging" on the viewer's
+   eventBus, which keeps the label right when the PDF toolbar or Ctrl + wheel
+   zooms. These are internal fields, not public API: if an update renames
+   them, the slider does nothing in PDFs and nothing breaks. The viewer is
+   created after the tab opens, so the button looks for it again a few times
+   (PDF_RETRY_*).
+
+   Every other tab: CSS zoom on each child of the view's content element,
+   remembered per tab while the tab stays open. The 100% button, turning the
+   toggle off or disabling the plugin removes it.
+
+   No zoom is applied on its own: every file opens the way Obsidian shows it,
+   and the panel changes only the current tab (2026-11-13, after a
+   saved zoom applied to every file was tried and dropped). */
+
+const ZOOM_MIN = 25; // %
+const ZOOM_MAX = 400; // %
+const ZOOM_STEP = 5; // %
+const ZOOM_DEFAULT = 100; // %
+const ZOOM_PRESETS = [100, 150, 200]; // % (2026-11-13): one button each, under the slider
+const ZOOM_ICON = "zoom-in"; // Lucide icon shipped with Obsidian 1.15.1
+// Notes have the font size button and a canvas has its own zoom, so neither gets this one
+const ZOOM_SKIP_EXTENSIONS = ["md", "canvas"];
+const PDF_VIEW_TYPE = "pdf";
+const PDF_RETRY_MS = 250; // wait between two looks for a PDF viewer still loading
+const PDF_RETRY_COUNT = 20; // about 5 s in all
+
+class ZoomButton {
+  constructor(plugin) {
+    this.app = plugin.app;
+    this.enabled = false; // the settings toggle, set by setEnabled()
+    // Path of the file in this.view: a new file in the same tab keeps the view
+    this.path = null;
+    this.view = null; // the tab the button works on; null while hidden
+    this.panelEl = null; // the open panel; null while collapsed
+    this.cssZoom = new Map(); // view -> zoom in %, only for tabs zoomed with CSS
+    this.pdfBus = null; // eventBus of the PDF whose scale changes we listen to
+    this.pdfRetries = 0; // looks so far for the viewer of a PDF still loading
+    this.onPdfScale = () => this.updateLabel();
+
+    // Obsidian removes a status bar item by itself when the plugin unloads
+    this.buttonEl = plugin.addStatusBarItem();
+    this.buttonEl.classList.add("mod-clickable", "interface-tweaks-zoom-button");
+    this.buttonEl.setAttribute("aria-label", "Zoom");
+    this.buttonEl.style.display = "none";
+    this.buttonEl.addEventListener("click", () => this.toggle());
+    setIcon(this.buttonEl.createSpan(), ZOOM_ICON);
+    this.valueEl = this.buttonEl.createSpan(); // the percent, set by updateLabel()
+
+    plugin.registerEvent(this.app.workspace.on("active-leaf-change", () => this.refresh()));
+    plugin.registerEvent(this.app.workspace.on("layout-change", () => this.refresh()));
+    // Another file opened in the same tab fires neither event above
+    plugin.registerEvent(this.app.workspace.on("file-open", () => this.refresh()));
+    plugin.registerDomEvent(document, "mousedown", (event) => this.collapseIfOutside(event));
+    plugin.registerDomEvent(document, "keydown", (event) => {
+      if (event.key === "Escape") this.collapse();
+    });
+  }
+
+  // The settings toggle; off also takes back every CSS zoom
+  setEnabled(enabled) {
+    this.enabled = enabled;
+    if (!enabled) {
+      for (const view of this.cssZoom.keys()) this.applyCssZoom(view, ZOOM_DEFAULT);
+      this.cssZoom.clear();
+    }
+    this.refresh();
+  }
+
+  // The tab to zoom: the most recent one, if it shows a file that is not a note
+  zoomableView() {
+    const view = this.app.workspace.getMostRecentLeaf()?.view;
+    const file = view?.file;
+    if (!file || ZOOM_SKIP_EXTENSIONS.includes(file.extension)) return null;
+    return view;
+  }
+
+  isPdf(view) {
+    return view?.getViewType() === PDF_VIEW_TYPE;
+  }
+
+  // PDF.js's viewer of a PDF tab, or null (not a PDF, or still loading)
+  pdfViewerOf(view) {
+    if (!this.isPdf(view)) return null;
+    return view.viewer?.child?.pdfViewer?.pdfViewer ?? null;
+  }
+
+  // Show or hide the button for the current tab and bring its label up to date
+  refresh() {
+    const view = this.enabled ? this.zoomableView() : null;
+    const path = view?.file?.path ?? null;
+    // Another tab, or another file in the same tab: start over
+    if (view !== this.view || path !== this.path) {
+      this.collapse();
+      this.pdfRetries = 0;
+    }
+    this.view = view;
+    this.path = path;
+    this.buttonEl.style.display = view ? "" : "none";
+
+    // A closed tab leaves the page: drop it, so the map holds no dead views
+    for (const zoomedView of this.cssZoom.keys()) {
+      if (!zoomedView.containerEl.isConnected) this.cssZoom.delete(zoomedView);
+    }
+    // A view may re-render its content (e.g. after the file changes): zoom it again
+    if (this.cssZoom.has(view)) this.applyCssZoom(view, this.cssZoom.get(view));
+
+    this.listenToPdf();
+    this.updateLabel();
+  }
+
+  /* Listen to the scale changes of the current PDF only. A PDF still loading
+     has no viewer yet, so look again shortly, a limited number of times. */
+  listenToPdf() {
+    const pdfViewer = this.pdfViewerOf(this.view);
+    const bus = pdfViewer?.eventBus ?? null;
+    if (bus !== this.pdfBus) {
+      if (this.pdfBus) this.pdfBus.off("scalechanging", this.onPdfScale);
+      if (bus) bus.on("scalechanging", this.onPdfScale);
+      this.pdfBus = bus;
+    }
+    /* Retry after every new PDF, not only while the viewer is missing: just
+       after file-open the old document may still be shown, and the new one
+       (or a new viewer with a new eventBus) only appears a moment later. */
+    if (this.isPdf(this.view) && this.pdfRetries < PDF_RETRY_COUNT) {
+      this.pdfRetries++;
+      window.setTimeout(() => this.refresh(), PDF_RETRY_MS);
+    }
+  }
+
+  // The current tab's zoom, in %
+  currentZoom() {
+    const pdfViewer = this.pdfViewerOf(this.view);
+    // currentScale is 0 until the first page is laid out
+    if (pdfViewer) return Math.round(pdfViewer.currentScale * 100) || ZOOM_DEFAULT;
+    return this.cssZoom.get(this.view) ?? ZOOM_DEFAULT;
+  }
+
+  // Button text and, while the panel is open, its title and slider
+  updateLabel() {
+    if (!this.view) return;
+    const zoom = this.currentZoom();
+    this.valueEl.setText(`${zoom}%`);
+    if (!this.panelEl) return;
+    this.titleEl.setText(`Zoom: ${zoom}%`);
+    this.sliderEl.value = String(zoom);
+  }
+
+  // A zoom chosen in the panel, for the current tab only
+  setZoom(zoom) {
+    const pdfViewer = this.pdfViewerOf(this.view);
+    if (pdfViewer) {
+      pdfViewer.currentScale = zoom / 100; // fires scalechanging, which calls updateLabel()
+      return;
+    }
+    // A PDF still loading has nothing to zoom yet
+    if (this.isPdf(this.view)) return;
+
+    this.storeCssZoom(this.view, zoom);
+    this.updateLabel();
+  }
+
+  // CSS zoom on a tab, remembered while it stays open (100% = none)
+  storeCssZoom(view, zoom) {
+    this.applyCssZoom(view, zoom);
+    if (zoom === ZOOM_DEFAULT) {
+      this.cssZoom.delete(view);
+    } else {
+      this.cssZoom.set(view, zoom);
+    }
+  }
+
+  // CSS zoom on each child of the tab's content; 100% removes it
+  applyCssZoom(view, zoom) {
+    const value = zoom === ZOOM_DEFAULT ? "" : String(zoom / 100);
+    for (const child of view.contentEl.children) child.style.zoom = value;
+  }
+
+  // A click on the button: open the panel, or close it when it is open
+  toggle() {
+    if (this.panelEl) {
+      this.collapse();
+    } else {
+      this.expand();
+    }
+  }
+
+  // Build the panel: the title, the slider, then one button per preset zoom
+  expand() {
+    this.panelEl = document.body.createDiv({ cls: "interface-tweaks-zoom-panel" });
+    this.titleEl = this.panelEl.createDiv();
+
+    // The class "slider" gives the input Obsidian's own slider look
+    this.sliderEl = this.panelEl.createEl("input", { cls: "slider" });
+    this.sliderEl.type = "range";
+    this.sliderEl.min = String(ZOOM_MIN);
+    this.sliderEl.max = String(ZOOM_MAX);
+    this.sliderEl.step = String(ZOOM_STEP);
+    // "input" fires on every step of the drag, so the zoom follows the mouse
+    this.sliderEl.addEventListener("input", () => this.setZoom(Number(this.sliderEl.value)));
+
+    // One click jumps to a preset; 100% also takes back a CSS zoom
+    const presetsEl = this.panelEl.createDiv({ cls: "interface-tweaks-zoom-row" });
+    for (const zoom of ZOOM_PRESETS) {
+      const presetEl = presetsEl.createEl("button", { text: `${zoom}%` });
+      presetEl.addEventListener("click", () => this.setZoom(zoom));
+    }
 
     this.updateLabel();
     this.placePanel();
