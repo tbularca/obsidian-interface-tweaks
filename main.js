@@ -1,14 +1,14 @@
 /* Interface Tweaks (2026-11-07): our own Obsidian tweaks in one plugin,
-   each with a toggle in Settings > Interface Tweaks, grouped by category.
+   each with a toggle in Settings > Interface Tweaks, one tab per category.
    Merged from the reading-view-tweaks plugin (2026-11-06), the CSS snippets
    side-figures, compact-math and text-width (2026-11-04..07) and the hide
    toggles.
 
    How a toggle works: every tweak that has CSS owns a <style> element, present
-   in the page only while its toggle is on. Two tweaks also run code
-   (sideFiguresFullRender, mocLeftAlign). Turning a toggle off undoes its tweak
-   at once; disabling the plugin undoes all. Tweaks with numbers (widths,
-   margins) have sliders, shown under their toggle only while it is on; the
+   in the page only while its toggle is on. Some tweaks also run code
+   (sideFiguresFullRender, mocLeftAlign, doneMarks, exerciseChecks,
+   exerciseCounts). Turning a toggle off undoes its tweak at once; disabling
+   the plugin undoes all. Tweaks with numbers (widths, margins) have sliders, shown under their toggle only while it is on; the
    CSS is rebuilt from the settings on every change.
 
    Why the CSS lives here and not in .css files: Obsidian Sync copies only
@@ -37,6 +37,40 @@
    MOC notes left-aligned: notes tagged moc get the class moc-note on their
    view. Frontmatter tags give no CSS class on their own; the tag is read from
    the frontmatter in the metadata cache (tags: a list or a single string).
+
+   Done marks (2026-11-22): a note with `done: true` in its frontmatter
+   gets a green check left of its name in the file explorer. The mark is set
+   or cleared from the explorer's right-click menu, or by the command "Toggle
+   done" on the active note (fileManager.processFrontMatter; clearing
+   deletes the key). The explorer can drop a row and build it again (onRender,
+   Obsidian 1.15.1 app.js), so a class added to a row would not last. Instead,
+   one <style> selects the rows by data-path, which Obsidian sets to the file
+   path on every row (selfEl.setAttr("data-path", ...)). The path list is
+   rebuilt from the metadata cache when a frontmatter changes or a file is
+   renamed or deleted.
+
+   Exercise checks (2026-11-22): in a note inside a folder named exercitii/
+   or exercises/, every exercise starting with a **N.** line gets a circle
+   before its number in Reading view; a click turns it into a green check and
+   dims the whole exercise. The checked numbers are stored in the note's
+   frontmatter, `done_ex: [1, 3]`, so the note's text never changes. When
+   every exercise of the note is checked, the note also gets `done: true`
+   (the Done marks check in the file explorer); unchecking one removes it.
+   An exercise runs from its **N.** line to the next one, a heading or a ---
+   rule, outside code blocks. A Markdown post-processor marks each rendered
+   section with the exercise it belongs to, read from the note text and the
+   section's lines (context.getSectionInfo). Changing the frontmatter does
+   not render the body again, so the marks are updated in place when the
+   metadata cache reports the change. Writes keep `moc` the last frontmatter
+   key, as the vault rule mocs.md requires.
+
+   Exercise counts (2026-11-22): every exercise note that is not done shows
+   "[checked/total] " before its name in the file explorer, through the same
+   <style> as the done marks; once it is done, the count gives way to the
+   green check. The plugin reads each exercise note once at start and again
+   when the metadata cache reports a change (an edit can add or remove
+   exercises), keeping its exercise numbers in memory, so redrawing the marks
+   reads no file. A done_ex number the note no longer has is not counted.
 
    Hyphenation (2026-11-07): CSS hyphens: auto cannot do it here. It splits by
    the page language, and Obsidian sets documentElement.lang to its UI
@@ -80,7 +114,7 @@
    There is no node on this machine. `gjs main.js` parses the whole file
    before running it: a SyntaxError means broken code, while
    "ReferenceError: require is not defined" means the syntax is fine. */
-const { Plugin, PluginSettingTab, Setting, MarkdownView, debounce, setIcon } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon } = require("obsidian");
 
 const KEEP_ALL = 1e7; // px: larger than any note, so nothing is detached
 const SIDE_FIGURE = /\|(left|right)\]\]/; // the end of ![[fig|left]] or ![[fig|right]] in a note's text
@@ -423,6 +457,81 @@ const CSS_ZOOM_PANEL = () =>
 }
 `;
 
+// A path as a CSS string value: a backslash or a double quote would end it early
+const cssString = (text) => '"' + text.replace(/[\\"]/g, "\\$&") + '"';
+
+/* Done marks (2026-11-22): a green check before the name of every done
+   note in the file explorer, selected by its row's data-path (see the
+   header). Empty text when no note is done. */
+const CSS_DONE_MARKS = (paths) => {
+  if (paths.length === 0) return "";
+  const selectors = paths.map(
+    (path) => `.nav-file-title[data-path=${cssString(path)}] .nav-file-title-content::before`
+  );
+  return `
+${selectors.join(",\n")} {
+  content: "✓";
+  color: var(--color-green);
+  font-weight: 600;
+  margin-inline-end: 0.35em;
+}
+`;
+};
+
+/* Exercise counts (2026-11-22): "[checked/total] " before the name of every
+   exercise note that is not done, selected by data-path like the done marks.
+   One rule per note, because each has its own text. white-space: pre keeps
+   the space after the bracket, which would otherwise collapse. */
+const CSS_EXERCISE_COUNTS = (counts) =>
+  counts
+    .map(
+      ({ path, label }) => `
+.nav-file-title[data-path=${cssString(path)}] .nav-file-title-content::before {
+  content: "${label} ";
+  white-space: pre;
+  color: var(--text-muted);
+}
+`
+    )
+    .join("");
+
+/* Exercise checks (2026-11-22): the circle before an exercise number, green
+   with a check once done, and the dimmed done exercise (see the header). */
+const CSS_EXERCISE_CHECKS = () => `
+.interface-tweaks-ex-check {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 1.1em;
+  height: 1.1em;
+  margin-inline-end: 0.4em;
+  border: 1.5px solid var(--text-faint);
+  border-radius: 50%;
+  vertical-align: -0.15em;
+  font-size: 0.95em;
+  line-height: 0.95em;
+  text-align: center;
+  cursor: pointer;
+}
+
+.interface-tweaks-ex-check:hover {
+  border-color: var(--color-green);
+}
+
+.interface-tweaks-ex-done .interface-tweaks-ex-check {
+  border-color: var(--color-green);
+  color: var(--color-green);
+}
+
+.interface-tweaks-ex-done .interface-tweaks-ex-check::before {
+  content: "✓";
+}
+
+.interface-tweaks-ex-done {
+  opacity: 0.45;
+  transition: opacity 0.2s;
+}
+`;
+
 /* Every tweak, grouped as in the settings tab. The settings tab, the defaults
    and the <style> elements are all built from this table, so a new tweak is
    one new item here (plus its CSS builder or its code).
@@ -614,6 +723,27 @@ const GROUPS = [
       },
     ],
   },
+  {
+    name: "Progress",
+    items: [
+      {
+        key: "doneMarks",
+        name: "Done marks",
+        desc: "A green check before notes with done: true in the file explorer. Set it from the right-click menu or the command Toggle done.",
+      },
+      {
+        key: "exerciseChecks",
+        name: "Exercise checks",
+        desc: "In exercitii/ and exercises/ notes (Reading view): a circle before each **N.** exercise; click it to check and dim the exercise. All checked marks the note done.",
+        css: CSS_EXERCISE_CHECKS,
+      },
+      {
+        key: "exerciseCounts",
+        name: "Exercise counts",
+        desc: "In the file explorer, [checked/total] before each exercise note; once all are checked, the count gives way to the done check.",
+      },
+    ],
+  },
 ];
 
 const ITEMS = GROUPS.flatMap((group) => group.items);
@@ -653,6 +783,18 @@ const STYLE_ID_PREFIX = "interface-tweaks-"; // id of a tweak's <style> = prefix
 const RERENDER_DELAY_MS = 400; // wait for a slider drag to settle before re-rendering
 const MOC_TAG = "moc";
 const MOC_CLASS = "moc-note"; // the class CSS_MOC_LEFT selects
+const DONE_KEY = "done"; // the frontmatter property that marks a note as done
+const EXPLORER_DELAY_MS = 200; // a rename or a batch of edits fires many events: rebuild once
+const MOC_KEY = "moc"; // mocs.md: this frontmatter key stays last
+
+const EX_KEY = "done_ex"; // frontmatter list of the checked exercise numbers
+const EX_FOLDERS = ["exercitii", "exercises"]; // exercise checks only in notes inside these
+const EX_START = /^\*\*(\d+)\.\*\*/; // the line that starts exercise N
+const EX_END = /^(#{1,6}\s|-{3,}\s*$)/; // a heading or a --- rule ends the exercise above it
+const CODE_FENCE = /^\s*(```|~~~)/; // inside a code block, # and --- are code, not structure
+const EX_ATTR = "data-interface-tweaks-ex"; // on a rendered section: the exercise it belongs to
+const EX_CHECK_CLASS = "interface-tweaks-ex-check";
+const EX_DONE_CLASS = "interface-tweaks-ex-done";
 
 /* Settings saved by 2.1.0 had a justifiedText toggle; 2.2.0 has the textAlign
    dropdown. Carry the old choice over, then drop the old key. */
@@ -663,6 +805,83 @@ function migrateOldSettings(data) {
   delete data.justifiedText;
   // 2.3.0 briefly opened every file at a saved zoom; dropped the same day (2026-11-13)
   delete data.zoomValue;
+}
+
+/* mocs.md wants `moc` last in the frontmatter, but a key added by
+   processFrontMatter goes after it: take moc out and put it back at the end. */
+function keepMocLast(frontmatter) {
+  if (!(MOC_KEY in frontmatter)) return;
+  const moc = frontmatter[MOC_KEY];
+  delete frontmatter[MOC_KEY];
+  frontmatter[MOC_KEY] = moc;
+}
+
+/* Read a note's exercises (see the header: Exercise checks).
+   owners: for each line, the number of the exercise it belongs to, or null;
+   numbers: the exercise numbers, in the order their **N.** lines appear. */
+function scanExercises(text) {
+  const owners = [];
+  const numbers = [];
+  let current = null;
+  let inCode = false;
+  for (const line of text.split("\n")) {
+    if (CODE_FENCE.test(line)) {
+      inCode = !inCode;
+    } else if (!inCode) {
+      const start = line.match(EX_START);
+      if (start) {
+        current = Number(start[1]);
+        numbers.push(current);
+      } else if (EX_END.test(line)) {
+        current = null;
+      }
+    }
+    owners.push(current);
+  }
+  return { owners, numbers };
+}
+
+/* Flip exercise `number` in a frontmatter object, in place:
+   - done_ex gains or loses it, stays sorted, and is deleted when empty, so an
+     untouched note carries no empty list;
+   - done is true when every exercise of the note (allNumbers) is checked,
+     and deleted otherwise;
+   - moc stays the last key. */
+function setExerciseChecked(frontmatter, number, allNumbers) {
+  const checked = new Set(toNumbers(frontmatter[EX_KEY]));
+  if (checked.has(number)) {
+    checked.delete(number);
+  } else {
+    checked.add(number);
+  }
+
+  if (checked.size > 0) {
+    frontmatter[EX_KEY] = [...checked].sort((a, b) => a - b);
+  } else {
+    delete frontmatter[EX_KEY];
+  }
+
+  const allChecked = allNumbers.length > 0 && allNumbers.every((n) => checked.has(n));
+  if (allChecked) {
+    frontmatter[DONE_KEY] = true;
+  } else {
+    delete frontmatter[DONE_KEY];
+  }
+  keepMocLast(frontmatter);
+}
+
+// True for a note inside a folder named like one of EX_FOLDERS, at any depth
+function isInExerciseFolder(path) {
+  if (!path || !path.endsWith(".md")) return false;
+  const folders = path.split("/").slice(0, -1);
+  return folders.some((folder) => EX_FOLDERS.includes(folder));
+}
+
+// The checked exercise numbers in a frontmatter value (a YAML list, or one number)
+function toNumbers(value) {
+  if (value === undefined || value === null) return [];
+  const list = Array.isArray(value) ? value : [value];
+  return list.map(Number).filter(Number.isInteger);
 }
 
 // The text nodes under el, collected before any of them is changed
@@ -703,6 +922,8 @@ module.exports = class InterfaceTweaks extends Plugin {
     );
     this.registerEvent(this.app.workspace.on("file-open", () => this.markMocAll()));
     this.registerEvent(this.app.metadataCache.on("changed", () => this.markMocAll()));
+    this.setUpExplorerMarks();
+    this.setUpExerciseChecks();
     this.addSettingTab(new InterfaceTweaksTab(this.app, this));
 
     this.addRibbonButton();
@@ -772,6 +993,7 @@ module.exports = class InterfaceTweaks extends Plugin {
       this.unpatchAll();
     }
     this.markMocAll();
+    this.updateExplorerMarks();
     this.updateRibbonButton();
     if (this.fontSizeButton) this.fontSizeButton.setVisible(this.settings.fontSizeButton);
     if (this.zoomButton) this.zoomButton.setEnabled(this.settings.zoomButton);
@@ -790,7 +1012,8 @@ module.exports = class InterfaceTweaks extends Plugin {
 
   // ---- Hyphenation ----
 
-  // The settings that decide where soft hyphens go; apply() re-renders when this changes
+  /* The settings that decide what the post-processors add (soft hyphens,
+     exercise circles); apply() re-renders when this changes */
   hyphSignature() {
     const settings = this.settings;
     return JSON.stringify([
@@ -798,6 +1021,7 @@ module.exports = class InterfaceTweaks extends Plugin {
       settings.hyphMinWord,
       settings.englishFolders,
       settings.mocLeftAlign,
+      settings.exerciseChecks,
     ]);
   }
 
@@ -859,6 +1083,250 @@ module.exports = class InterfaceTweaks extends Plugin {
     return tags.map((tag) => String(tag).replace(/^#/, "")).includes(MOC_TAG);
   }
 
+  // ---- File explorer marks: the done check and the exercise count ----
+
+  // Events that keep the marks in line with the vault, then the ways to set done
+  setUpExplorerMarks() {
+    this.explorerStyleEl = null; // the <style> of the marks, only while some note has one
+    this.exerciseNumbersByPath = new Map(); // exercise note path -> its exercise numbers
+    this.updateExplorerSoon = debounce(() => this.updateExplorerMarks(), EXPLORER_DELAY_MS, true);
+    // "resolved" covers the first full read of the vault at start, after onLayoutReady
+    this.registerEvent(this.app.metadataCache.on("resolved", () => this.updateExplorerSoon()));
+    this.app.workspace.onLayoutReady(() => this.countAllExercises());
+    // An edit can add or remove exercises: count the note again, then redraw
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file) => {
+        this.recountExercises(file).then(() => this.updateExplorerSoon());
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        this.exerciseNumbersByPath.delete(oldPath);
+        this.recountExercises(file).then(() => this.updateExplorerSoon());
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file) => {
+        this.exerciseNumbersByPath.delete(file.path);
+        this.updateExplorerSoon();
+      })
+    );
+    this.addDoneMenuAndCommand();
+  }
+
+  // The right-click menu item in the file explorer and the command Toggle done
+  addDoneMenuAndCommand() {
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (!this.canMarkDone(file)) return;
+        const done = this.isDone(file);
+        menu.addItem((item) =>
+          item
+            .setTitle(done ? "Mark as not done" : "Mark as done")
+            .setIcon(done ? "x" : "check")
+            .onClick(() => this.toggleDone(file))
+        );
+      })
+    );
+
+    this.addCommand({
+      id: "toggle-done",
+      name: "Toggle done",
+      // Listed only while the toggle is on and the active file is a note
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!this.canMarkDone(file)) return false;
+        if (!checking) this.toggleDone(file);
+        return true;
+      },
+    });
+  }
+
+  // True for a note (a .md file) while the Done marks toggle is on
+  canMarkDone(file) {
+    return !!this.settings.doneMarks && file instanceof TFile && file.extension === "md";
+  }
+
+  // True when the note's frontmatter has done: true (a checkbox property)
+  isDone(file) {
+    const cache = this.app.metadataCache.getFileCache(file);
+    return !!(cache && cache.frontmatter && cache.frontmatter[DONE_KEY] === true);
+  }
+
+  /* Set done: true, or delete the key when it is already set, so a note
+     that is not done has no leftover "done: false". The metadata cache
+     then fires "changed", which redraws the marks. */
+  async toggleDone(file) {
+    try {
+      await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+        if (frontmatter[DONE_KEY] === true) {
+          delete frontmatter[DONE_KEY];
+        } else {
+          frontmatter[DONE_KEY] = true;
+        }
+        keepMocLast(frontmatter);
+      });
+    } catch (error) {
+      // processFrontMatter throws on a frontmatter that is not valid YAML
+      new Notice(`Could not change the done mark of ${file.name}: ${error.message}`);
+    }
+  }
+
+  // Paths of every done note, sorted so the CSS text changes only when the set does
+  donePaths() {
+    return this.app.vault
+      .getMarkdownFiles()
+      .filter((file) => this.isDone(file))
+      .map((file) => file.path)
+      .sort();
+  }
+
+  // Read every exercise note once at start, then draw the counts
+  async countAllExercises() {
+    const notes = this.app.vault.getMarkdownFiles().filter((file) => isInExerciseFolder(file.path));
+    await Promise.all(notes.map((file) => this.recountExercises(file)));
+    this.updateExplorerMarks();
+  }
+
+  // Store the exercise numbers of one note; a note outside the exercise folders is dropped
+  async recountExercises(file) {
+    if (!(file instanceof TFile) || !isInExerciseFolder(file.path)) return;
+    try {
+      const text = await this.app.vault.cachedRead(file);
+      this.exerciseNumbersByPath.set(file.path, scanExercises(text).numbers);
+    } catch (error) {
+      // The file went away between the event and the read: nothing to count
+      this.exerciseNumbersByPath.delete(file.path);
+    }
+  }
+
+  /* The count label of every exercise note that is not done yet:
+     { path, label: "[checked/total]" }, sorted by path like donePaths(). */
+  exerciseCounts() {
+    const counts = [];
+    for (const [path, numbers] of this.exerciseNumbersByPath) {
+      if (numbers.length === 0) continue;
+      const file = this.app.vault.getAbstractFileByPath(path);
+      // A done note shows the green check instead of its count
+      if (!(file instanceof TFile) || this.isDone(file)) continue;
+      const checked = this.checkedExercises(file);
+      // Count only numbers the note still has, in case done_ex holds a stale one
+      const checkedCount = numbers.filter((number) => checked.has(number)).length;
+      counts.push({ path, label: `[${checkedCount}/${numbers.length}]` });
+    }
+    return counts.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  /* Rebuild the <style> of the explorer marks (done checks, exercise counts);
+     remove it while both toggles are off or nothing is marked */
+  updateExplorerMarks() {
+    let css = "";
+    if (this.settings.doneMarks) css += CSS_DONE_MARKS(this.donePaths());
+    if (this.settings.exerciseCounts) css += CSS_EXERCISE_COUNTS(this.exerciseCounts());
+    if (!css) {
+      this.removeExplorerMarks();
+      return;
+    }
+    if (!this.explorerStyleEl) {
+      this.explorerStyleEl = document.createElement("style");
+      this.explorerStyleEl.id = STYLE_ID_PREFIX + "explorerMarks";
+      document.head.appendChild(this.explorerStyleEl);
+    }
+    if (this.explorerStyleEl.textContent !== css) this.explorerStyleEl.textContent = css;
+  }
+
+  removeExplorerMarks() {
+    if (!this.explorerStyleEl) return;
+    this.explorerStyleEl.remove();
+    this.explorerStyleEl = null;
+  }
+
+  // ---- Exercise checks: a circle before each exercise, checked and dimmed once done ----
+
+  setUpExerciseChecks() {
+    this.registerMarkdownPostProcessor((el, context) => this.markExerciseSection(el, context));
+    // A frontmatter change does not render the body again: update the open marks in place
+    this.registerEvent(this.app.metadataCache.on("changed", (file) => this.refreshExerciseMarks(file)));
+  }
+
+  // True for a note in an exercise folder while the Exercise checks toggle is on
+  isExerciseNote(path) {
+    return !!this.settings.exerciseChecks && isInExerciseFolder(path);
+  }
+
+  // The checked exercise numbers of a note, from its frontmatter
+  checkedExercises(file) {
+    const cache = this.app.metadataCache.getFileCache(file);
+    return new Set(toNumbers(cache && cache.frontmatter && cache.frontmatter[EX_KEY]));
+  }
+
+  /* The exercises of a note text. Every section of one render gets the same
+     text, so the last scan is kept: a note is scanned once per render, not
+     once per section. */
+  scanExercisesCached(text) {
+    if (!this.lastScan || this.lastScan.text !== text) {
+      this.lastScan = { text, result: scanExercises(text) };
+    }
+    return this.lastScan.result;
+  }
+
+  /* Markdown post-processor: tag one rendered section with the exercise it
+     belongs to, dim it if that exercise is checked, and put the clickable
+     circle on the section that starts it. */
+  markExerciseSection(el, context) {
+    if (!this.isExerciseNote(context.sourcePath)) return;
+    const info = context.getSectionInfo(el);
+    const file = this.app.vault.getAbstractFileByPath(context.sourcePath);
+    if (!info || !(file instanceof TFile)) return;
+    const number = this.scanExercisesCached(info.text).owners[info.lineStart];
+    if (number === null || number === undefined) return;
+
+    el.setAttribute(EX_ATTR, String(number));
+    el.classList.toggle(EX_DONE_CLASS, this.checkedExercises(file).has(number));
+
+    const firstLine = info.text.split("\n", info.lineStart + 1)[info.lineStart];
+    const paragraph = el.querySelector("p");
+    if (EX_START.test(firstLine) && paragraph) paragraph.prepend(this.createExerciseCheck(file, number));
+  }
+
+  // The circle before an exercise number; a click checks or unchecks the exercise
+  createExerciseCheck(file, number) {
+    const check = createSpan({ cls: EX_CHECK_CLASS, attr: { "aria-label": `Exercise ${number} done` } });
+    check.addEventListener("click", (event) => {
+      // The click must not open a link or start a selection under the circle
+      event.preventDefault();
+      event.stopPropagation();
+      this.toggleExercise(file, number);
+    });
+    return check;
+  }
+
+  // Check or uncheck one exercise in the note's frontmatter (rules: setExerciseChecked)
+  async toggleExercise(file, number) {
+    try {
+      const allNumbers = scanExercises(await this.app.vault.cachedRead(file)).numbers;
+      await this.app.fileManager.processFrontMatter(file, (frontmatter) =>
+        setExerciseChecked(frontmatter, number, allNumbers)
+      );
+    } catch (error) {
+      // processFrontMatter throws on a frontmatter that is not valid YAML
+      new Notice(`Could not check exercise ${number} in ${file.name}: ${error.message}`);
+    }
+  }
+
+  // Bring the dimming of every open copy of the note in line with its frontmatter
+  refreshExerciseMarks(file) {
+    if (!this.isExerciseNote(file.path)) return;
+    const checked = this.checkedExercises(file);
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView) || !view.file || view.file.path !== file.path) return;
+      for (const section of view.containerEl.querySelectorAll(`[${EX_ATTR}]`)) {
+        section.classList.toggle(EX_DONE_CLASS, checked.has(Number(section.getAttribute(EX_ATTR))));
+      }
+    });
+  }
+
   // ---- Side figures fully rendered ----
 
   // Patch the renderer of every open note that is not patched yet
@@ -917,6 +1385,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.zoomButton) this.zoomButton.setEnabled(false);
     for (const styleEl of this.styleEls.values()) styleEl.remove();
     this.styleEls.clear();
+    this.removeExplorerMarks();
     this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.classList.remove(MOC_CLASS));
     this.unpatchAll();
     if (this.settings.hyphenation) {
@@ -930,28 +1399,50 @@ const SUB_SETTING_INDENT = "2em"; // sliders and text fields sit indented under 
 const TEXT_INPUT_WIDTH = "22em";
 const RESET_ICON = "lucide-rotate-ccw";
 
-/* The Settings > Interface Tweaks tab, drawn from GROUPS: a heading per
-   group, a row per item, and under an item that is on, a row per text field
-   and per slider, each with a reset button. */
+const TAB_GAP = "6px"; // space between the tab buttons
+const TAB_BAR_MARGIN = "12px"; // space under the tab bar
+const ACTIVE_TAB_CLASS = "mod-cta"; // Obsidian's accent button (1.15.1 app.css)
+
+/* The Settings > Interface Tweaks tab, drawn from GROUPS (2026-11-22:
+   one tab per group, so each page stays short): a bar with one button per
+   group, then the open group's items, a row per item, and under an item that
+   is on, a row per text field and per slider, each with a reset button. The
+   open tab is remembered while Obsidian runs (activeGroup), not saved. */
 class InterfaceTweaksTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
+    this.activeGroup = 0; // index in GROUPS of the open tab
   }
 
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    for (const group of GROUPS) {
-      new Setting(containerEl).setName(group.name).setHeading();
-      for (const item of group.items) {
-        this.addMainRow(item);
-        // Sub-settings only while the toggle is on, indented under it
-        if (!this.plugin.settings[item.key]) continue;
-        for (const textField of item.texts || []) this.addTextRow(textField);
-        for (const slider of item.sliders || []) this.addSliderRow(slider);
-      }
+    this.addTabBar();
+    for (const item of GROUPS[this.activeGroup].items) {
+      this.addMainRow(item);
+      // Sub-settings only while the toggle is on, indented under it
+      if (!this.plugin.settings[item.key]) continue;
+      for (const textField of item.texts || []) this.addTextRow(textField);
+      for (const slider of item.sliders || []) this.addSliderRow(slider);
     }
+  }
+
+  // One button per group; the open one is highlighted, a click opens another
+  addTabBar() {
+    const bar = this.containerEl.createDiv();
+    bar.style.display = "flex";
+    bar.style.flexWrap = "wrap"; // narrow window: the buttons wrap instead of overflowing
+    bar.style.gap = TAB_GAP;
+    bar.style.marginBottom = TAB_BAR_MARGIN;
+    GROUPS.forEach((group, index) => {
+      const button = bar.createEl("button", { text: group.name });
+      if (index === this.activeGroup) button.addClass(ACTIVE_TAB_CLASS);
+      button.addEventListener("click", () => {
+        this.activeGroup = index;
+        this.display();
+      });
+    });
   }
 
   async setAndSave(key, value) {
