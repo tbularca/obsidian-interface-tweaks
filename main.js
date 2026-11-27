@@ -688,7 +688,7 @@ const GROUPS = [
             key: "englishFolders",
             name: "English folders",
             desc: "Comma-separated vault folders; notes anywhere else use the Romanian patterns.",
-            default: "ccna, c_cpp, misc, psychology, security, networking, projects, network_designs",
+            default: "ccna, c_cpp, misc, development, psychology, security, networking, projects, network_designs",
           },
         ],
       },
