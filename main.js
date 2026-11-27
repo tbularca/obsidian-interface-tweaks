@@ -72,6 +72,17 @@
    exercises), keeping its exercise numbers in memory, so redrawing the marks
    reads no file. A done_ex number the note no longer has is not counted.
 
+   Ticket board (2026-11-27): .verificare/tickets.py rewrites
+   sire/tickets/ticket-queue.md, a board for the Kanban plugin, after every ticket
+   change. A ribbon button (and the command "Open the ticket board") brings
+   an open board to the front or opens it in a new tab. The lock gives the
+   board's Kanban view a class: CSS hides the edit controls and adds a
+   banner, and capture-phase listeners stop the events that would start a
+   drag, an edit or a menu before the Kanban plugin sees them. Clicks pass,
+   so links on the cards open; search and lane collapse keep working. Any
+   Kanban board is also kept left-aligned and unhyphenated: its cards are
+   too narrow for either.
+
    Hyphenation (2026-11-07): CSS hyphens: auto cannot do it here. It splits by
    the page language, and Obsidian sets documentElement.lang to its UI
    language (1.15.0 app.js); its Electron ships no hyph-*.hyb dictionaries;
@@ -367,6 +378,12 @@ const CSS_ALIGN = (settings) => settings.textAlign !== "justified" ? `
 .markdown-preview-view .callout-content > p:has(.internal-embed[alt="left"], .internal-embed[alt="right"]) ~ :is(ul, ol) li {
   text-align: start;
 }
+
+/* Kanban cards render as Markdown too, but a card is a few words wide:
+   justified, its lines would be mostly gaps */
+.kanban-plugin .markdown-preview-view :is(p, li) {
+  text-align: start;
+}
 `;
 
 /* MOC notes (tag moc) stay left-aligned (2026-11-07): their lines are short
@@ -547,6 +564,71 @@ const CSS_EXERCISE_CHECKS = () => `
    - sliders, texts: numbers and text fields shown under the toggle while it
      is on, each with its own key, name and default (a slider also unit, min,
      max, step; a text field also desc). */
+/* Read-only ticket board: hide the Kanban plugin's edit controls (card menu,
+   add-a-card, lane menu, drag grip; class names from obsidian-kanban 2.0.51
+   main.js, prefix kanban-plugin__) and say where tickets are changed. Only
+   the board carries BOARD_LOCK_CLASS, so other Kanban boards keep them. */
+const CSS_BOARD_LOCK = () => `
+.${BOARD_LOCK_CLASS} .kanban-plugin__item-postfix-button-wrapper,
+.${BOARD_LOCK_CLASS} .kanban-plugin__item-button-wrapper,
+.${BOARD_LOCK_CLASS} .kanban-plugin__new-item-button,
+.${BOARD_LOCK_CLASS} .kanban-plugin__lane-settings-button-wrapper,
+.${BOARD_LOCK_CLASS} .kanban-plugin__lane-grip {
+  display: none !important;
+}
+.${BOARD_LOCK_CLASS} .kanban-plugin__item {
+  cursor: default !important;
+}
+/* The ticket board has only two lanes: they share the full width instead of
+   the plugin's fixed --lane-width inside a fit-content row (styles.css) */
+.${BOARD_LOCK_CLASS} .kanban-plugin__board > div {
+  width: 100% !important;
+}
+/* After the lanes sits an empty drop target for a new lane, with
+   flex-grow: 1; it took a third of the width, and nothing is dropped here */
+.${BOARD_LOCK_CLASS} .kanban-plugin__lane-placeholder {
+  display: none !important;
+}
+.${BOARD_LOCK_CLASS} .kanban-plugin__lane-wrapper:not(.collapse-horizontal) {
+  flex: 1 1 0 !important;
+  width: auto !important;
+  min-width: 0;
+}
+/* The banner adds a line above a board that is 100% high, so the view
+   overflowed and showed a scroll bar. As a column, the board takes only the
+   height left under the banner; each lane still scrolls its own cards. */
+.${BOARD_LOCK_CLASS} .view-content {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden !important;
+}
+.${BOARD_LOCK_CLASS} .view-content > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.${BOARD_LOCK_CLASS} .view-content::before {
+  content: "Read-only view, rewritten by .verificare/tickets.py. Change tickets in the terminal.";
+  display: block;
+  padding: 4px 12px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+`;
+
+/* Compact Kanban lane headers (2026-11-27): the lane title is rendered as
+   Markdown, so its text sits in a <p> with a paragraph's margins above and
+   below, which made the header several lines tall. Class names from
+   obsidian-kanban 2.0.51 (main.js, styles.css: header padding 8px). */
+const CSS_KANBAN_COMPACT_HEADER = () => `
+.kanban-plugin__lane-header-wrapper {
+  padding-block: 8px !important;
+}
+.kanban-plugin__lane-title :is(p, .markdown-preview-view, .markdown-rendered) {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+`;
+
 const GROUPS = [
   {
     name: "Reading view",
@@ -744,6 +826,28 @@ const GROUPS = [
       },
     ],
   },
+  {
+    name: "Tickets",
+    items: [
+      {
+        key: "ticketBoardButton",
+        name: "Ticket board button",
+        desc: "A board icon in the left ribbon that opens the ticket queue's Kanban board (sire/tickets/ticket-queue.md).",
+      },
+      {
+        key: "ticketBoardLock",
+        name: "Read-only ticket board",
+        desc: "The board is rewritten by tickets.py after every change, so dragging or editing a card would be lost: this blocks both and hides the edit buttons. Tickets change only in the terminal. Its two lanes also share the full width.",
+        css: CSS_BOARD_LOCK,
+      },
+      {
+        key: "kanbanCompactHeader",
+        name: "Compact Kanban lane headers",
+        desc: "The lane titles (Open, Blocked) take one line instead of several, on every Kanban board.",
+        css: CSS_KANBAN_COMPACT_HEADER,
+      },
+    ],
+  },
 ];
 
 const ITEMS = GROUPS.flatMap((group) => group.items);
@@ -780,6 +884,16 @@ const HYPH_SKIP = [
 ].join(", ");
 
 const STYLE_ID_PREFIX = "interface-tweaks-"; // id of a tweak's <style> = prefix + its key
+const BOARD_PATH = "sire/tickets/ticket-queue.md"; // written by .verificare/tickets.py (its BOARD_FILE)
+const BOARD_VIEW_TYPE = "kanban"; // the Kanban plugin's view type (main.js getViewType)
+const BOARD_ICON = "square-kanban"; // a Lucide icon Obsidian 1.15.1 ships (the Kanban plugin's own lucide-trello is not in it)
+const BOARD_LOCK_CLASS = "interface-tweaks-locked-board"; // on the board view while locked
+/* Events that start a drag, an edit or a menu on a Kanban board. They are
+   stopped in the capture phase, before the plugin's own handlers see them;
+   click is left alone, so links on the cards still open. */
+const BOARD_BLOCKED_EVENTS = ["pointerdown", "mousedown", "touchstart", "dragstart", "drop", "dblclick", "contextmenu", "keydown", "paste"];
+// Controls that only change the view, never the file: they keep working
+const BOARD_ALLOWED = ".kanban-plugin__search-wrapper, .kanban-plugin__lane-collapse";
 const RERENDER_DELAY_MS = 400; // wait for a slider drag to settle before re-rendering
 const MOC_TAG = "moc";
 const MOC_CLASS = "moc-note"; // the class CSS_MOC_LEFT selects
@@ -924,6 +1038,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.registerEvent(this.app.metadataCache.on("changed", () => this.markMocAll()));
     this.setUpExplorerMarks();
     this.setUpExerciseChecks();
+    this.setUpTicketBoard();
     this.addSettingTab(new InterfaceTweaksTab(this.app, this));
 
     this.addRibbonButton();
@@ -995,6 +1110,8 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.markMocAll();
     this.updateExplorerMarks();
     this.updateRibbonButton();
+    this.updateBoardButton();
+    this.markBoardAll();
     if (this.fontSizeButton) this.fontSizeButton.setVisible(this.settings.fontSizeButton);
     if (this.zoomButton) this.zoomButton.setEnabled(this.settings.zoomButton);
 
@@ -1045,10 +1162,11 @@ module.exports = class InterfaceTweaks extends Plugin {
   // Markdown post-processor: put soft hyphens into the text of one rendered block
   hyphenateEl(el, path) {
     if (!this.settings.hyphenation || !path) return;
-    if (this.settings.mocLeftAlign) {
-      const file = this.app.vault.getAbstractFileByPath(path);
-      if (file && this.isMoc(file)) return;
-    }
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (this.settings.mocLeftAlign && file && this.isMoc(file)) return;
+    // Kanban cards are too narrow for hyphens. The post-processor runs before
+    // the card sits in the board, so the board is known by its file, not its DOM
+    if (file && this.isKanbanBoard(file)) return;
 
     const hyphenator = this.isEnglish(path) ? this.hyphenators.en : this.hyphenators.ro;
     const longWord = new RegExp(`\\p{L}{${this.settings.hyphMinWord},}`, "gu");
@@ -1377,6 +1495,82 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.patchedRenderers.clear();
   }
 
+  // ---- Ticket board: ribbon button and read-only lock ----
+
+  // True for a Kanban board: the plugin marks its files with kanban-plugin in the frontmatter
+  isKanbanBoard(file) {
+    const cache = this.app.metadataCache.getFileCache(file);
+    return !!(cache && cache.frontmatter && cache.frontmatter["kanban-plugin"]);
+  }
+
+  setUpTicketBoard() {
+    // Added once (Obsidian removes it on unload); the toggle shows or hides it
+    this.boardButtonEl = this.addRibbonIcon(BOARD_ICON, "Open the ticket board", () => this.openTicketBoard());
+    this.updateBoardButton();
+    this.addCommand({ id: "open-ticket-board", name: "Open the ticket board", callback: () => this.openTicketBoard() });
+    this.lockedContainers = new WeakSet(); // board containers that already have the listeners
+    // The Kanban view sets its file after the leaf opens, so every layout step re-marks
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.markBoardAll()));
+    this.registerEvent(this.app.workspace.on("file-open", () => this.markBoardAll()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.markBoardAll()));
+  }
+
+  updateBoardButton() {
+    if (!this.boardButtonEl) return;
+    this.boardButtonEl.style.display = this.settings.ticketBoardButton ? "" : "none";
+  }
+
+  // Bring an open board to the front, or open it in a new tab
+  async openTicketBoard() {
+    const file = this.app.vault.getAbstractFileByPath(BOARD_PATH);
+    if (!(file instanceof TFile)) {
+      new Notice("No ticket board yet. Run: tickets.py board");
+      return;
+    }
+    let boardLeaf = null;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (leaf.view.file && leaf.view.file.path === BOARD_PATH) boardLeaf = leaf;
+    });
+    if (boardLeaf) {
+      this.app.workspace.setActiveLeaf(boardLeaf, { focus: true });
+      return;
+    }
+    // The Kanban plugin turns the leaf into its board view: the file's frontmatter has kanban-plugin: board
+    await this.app.workspace.getLeaf("tab").openFile(file);
+  }
+
+  // Set or clear the lock class on every open view of the board
+  markBoardAll() {
+    const locked = !!this.settings.ticketBoardLock;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      const view = leaf.view;
+      const isBoard =
+        view.getViewType() === BOARD_VIEW_TYPE && !!view.file && view.file.path === BOARD_PATH;
+      view.containerEl.classList.toggle(BOARD_LOCK_CLASS, locked && isBoard);
+      if (locked && isBoard) this.addBoardListeners(view.containerEl);
+    });
+  }
+
+  /* The listeners stay on the container once added, so a view that leaves the
+     board (another file opened in its tab) is unlocked by its class alone:
+     each event checks the class before blocking anything. */
+  addBoardListeners(containerEl) {
+    if (this.lockedContainers.has(containerEl)) return;
+    this.lockedContainers.add(containerEl);
+    const block = (event) => {
+      if (!containerEl.classList.contains(BOARD_LOCK_CLASS)) return;
+      if (event.target instanceof Element && event.target.closest(BOARD_ALLOWED)) return;
+      event.stopPropagation();
+      // A pointer press keeps its default, so scrolling and text selection still work
+      if (!event.type.startsWith("pointer") && !event.type.startsWith("mouse") && event.type !== "touchstart") {
+        event.preventDefault();
+      }
+    };
+    for (const type of BOARD_BLOCKED_EVENTS) {
+      this.registerDomEvent(containerEl, type, block, { capture: true });
+    }
+  }
+
   // Stop: undo every tweak
   onunload() {
     // The status bar item goes away with the plugin; the open panel does not
@@ -1386,7 +1580,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     for (const styleEl of this.styleEls.values()) styleEl.remove();
     this.styleEls.clear();
     this.removeExplorerMarks();
-    this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.classList.remove(MOC_CLASS));
+    this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.classList.remove(MOC_CLASS, BOARD_LOCK_CLASS));
     this.unpatchAll();
     if (this.settings.hyphenation) {
       this.settings.hyphenation = false; // the post-processor stays registered until unload ends
