@@ -9,7 +9,7 @@ The plugin is written for a specific vault. Some tweaks assume its layout: the t
 | Group | Tweaks |
 |---|---|
 | Reading view | Side figures (`![[fig\|left]]`, `![[fig\|right]]`) and keeping their notes fully rendered, compact math and prose spacing, text alignment, hyphenation (Romanian and English), left-aligned MOC notes |
-| Editor and Reading view | Wider text, subtle callouts, a minimap beside every note, left or right (click or drag to scroll, a header button hides it per tab) |
+| Editor and Reading view | Wider text, subtle callouts, the Editing Toolbar kept when the window loses focus, a minimap beside every note, left or right (click or drag to scroll, a header button hides it per tab) |
 | Left and right sidebar | Hide the help button and the backlinks, properties and outgoing links tabs; a ribbon button that opens these settings |
 | Status bar | Hide the backlinks and properties counts, the sync icon, the Editing Toolbar button and the Git status icon; font size button; zoom button; character count moved to a tooltip on the word count; Git menu on the Git plugin's branch name |
 | PDF | A marker in the thumbnail sidebar showing the part of each page the main view shows (frame or bar, adjustable strength) |

@@ -7,7 +7,7 @@
    How a toggle works: every tweak that has CSS owns a <style> element, present
    in the page only while its toggle is on. Some tweaks also run code
    (sideFiguresFullRender, mocLeftAlign, doneMarks, exerciseChecks,
-   exerciseCounts, pdfViewportMarker, noteMinimap, wordCountDetails). Turning a toggle off undoes its tweak at once; disabling
+   exerciseCounts, pdfViewportMarker, noteMinimap, wordCountDetails, keepEditingToolbar). Turning a toggle off undoes its tweak at once; disabling
    the plugin undoes all. Tweaks with numbers (widths, margins) have sliders, shown under their toggle only while it is on; the
    CSS is rebuilt from the settings on every change.
 
@@ -973,6 +973,12 @@ const GROUPS = [
         ],
       },
       {
+        key: "keepEditingToolbar",
+        name: "Keep the Editing Toolbar when the window loses focus",
+        desc: "The Editing Toolbar plugin hides its top bar while Obsidian is not the focused window; this keeps it shown.",
+        requires: [EDITING_TOOLBAR_PLUGIN],
+      },
+      {
         key: "noteMinimap",
         name: "Minimap for notes",
         desc: "A strip beside every note (left or right), drawn from its text, with a frame over the part in view (exact while editing, approximate in Reading view). Click or drag it to scroll; the list button in the tab header shows or hides it for that tab.",
@@ -1383,6 +1389,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Character count on hover: one document listener while on
     this.wordCountDetails = new WordCountDetails(this);
     this.wordCountDetails.setEnabled(this.settings.wordCountDetails);
+    // Editing Toolbar kept on window blur: one window listener while on
+    this.keepEditingToolbar = new KeepEditingToolbar(this);
+    this.keepEditingToolbar.setEnabled(this.settings.keepEditingToolbar);
     // Viewport marker in PDF thumbnails: finds each PDF's viewer through the zoom button
     this.pdfViewportMarkers = new PdfViewportMarkers(this);
     this.app.workspace.onLayoutReady(() => this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker));
@@ -1457,6 +1466,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.zoomButton) this.zoomButton.setEnabled(this.settings.zoomButton);
     if (this.gitMenu) this.gitMenu.setEnabled(this.settings.gitMenu);
     if (this.wordCountDetails) this.wordCountDetails.setEnabled(this.settings.wordCountDetails);
+    if (this.keepEditingToolbar) this.keepEditingToolbar.setEnabled(this.settings.keepEditingToolbar);
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker);
     if (this.noteMinimaps) this.noteMinimaps.setEnabled(this.settings.noteMinimap);
 
@@ -1952,6 +1962,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.gitMenu) this.gitMenu.collapse();
     // A document listener Obsidian does not know about
     if (this.wordCountDetails) this.wordCountDetails.setEnabled(false);
+    if (this.keepEditingToolbar) this.keepEditingToolbar.setEnabled(false);
     // Removes every marker and the PDF listeners, which Obsidian does not know about
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(false);
     // Removes every strip, header button, listener and observer, and gives back the reserved width
@@ -2801,6 +2812,78 @@ function sourceTextCounts(text) {
    document in the capture phase: it runs before Obsidian's own tooltip
    handler reads the tooltip text. The text is the selection's when there is
    one, as Obsidian's counts are. */
+/* Keep the Editing Toolbar when the window loses focus (2026-12-01).
+   The Editing Toolbar plugin listens to the main window's blur and sets
+   display: none on every .editingToolbarModalBar and .editingToolbarPopoverBar
+   of every open window; its focus listener clears that display again (its
+   main.js, functions fe() and the window "focus" handler). This clears that
+   display on the top bar only, as its own focus handler would; the overflow
+   popover stays hidden.
+   Order: the two blur listeners run in the order they were added, which
+   depends on which plugin loaded first. So on blur this clears display at
+   once (their listener ran first) and watches the top bars' style until
+   focus comes back (theirs runs after). A MutationObserver callback runs as a
+   microtask, before the next paint, so the bar never shows hidden (2026-12-01: a next-task restore made it flicker). */
+const EDITING_TOOLBAR_TOP_BAR = '.editingToolbarModalBar[data-toolbar-style="top"]';
+
+class KeepEditingToolbar {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.abort = null; // AbortController of the window listeners while on
+    this.observers = []; // style watchers, one per document, between blur and focus
+  }
+
+  setEnabled(enabled) {
+    if (enabled && !this.abort) {
+      this.abort = new AbortController();
+      const signal = this.abort.signal;
+      window.addEventListener("blur", () => this.onBlur(), { signal });
+      window.addEventListener("focus", () => this.stopWatching(), { signal });
+    } else if (!enabled && this.abort) {
+      this.abort.abort();
+      this.abort = null;
+      this.stopWatching();
+    }
+  }
+
+  onBlur() {
+    this.showTopBars();
+    this.stopWatching(); // a second blur without a focus in between: no duplicate watchers
+    for (const doc of this.documents()) {
+      const ObserverClass = doc.defaultView?.MutationObserver ?? MutationObserver; // a popout has its own
+      const observer = new ObserverClass((mutations) => {
+        if (mutations.some((mutation) => mutation.target.matches?.(EDITING_TOOLBAR_TOP_BAR))) this.showTopBars();
+      });
+      observer.observe(doc.body ?? doc, { subtree: true, attributes: true, attributeFilter: ["style"] });
+      this.observers.push(observer);
+    }
+  }
+
+  stopWatching() {
+    for (const observer of this.observers) observer.disconnect();
+    this.observers = [];
+  }
+
+  // Every document with a note tab: the main window's and each popout's
+  documents() {
+    const docs = new Set([document]);
+    this.plugin.app.workspace.iterateAllLeaves((leaf) => {
+      const doc = leaf.view?.containerEl?.doc;
+      if (doc) docs.add(doc);
+    });
+    return docs;
+  }
+
+  showTopBars() {
+    for (const doc of this.documents()) {
+      for (const barEl of doc.querySelectorAll(EDITING_TOOLBAR_TOP_BAR)) {
+        // Only a hidden bar: setting display on a shown one would fire the watcher again for nothing
+        if (barEl.style.display === "none") barEl.style.display = "";
+      }
+    }
+  }
+}
+
 class WordCountDetails {
   constructor(plugin) {
     this.plugin = plugin;
