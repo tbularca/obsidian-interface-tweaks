@@ -7,7 +7,7 @@
    How a toggle works: every tweak that has CSS owns a <style> element, present
    in the page only while its toggle is on. Some tweaks also run code
    (sideFiguresFullRender, mocLeftAlign, doneMarks, exerciseChecks,
-   exerciseCounts, pdfViewportMarker, noteMinimap, wordCountDetails, keepEditingToolbar). Turning a toggle off undoes its tweak at once; disabling
+   exerciseCounts, pdfViewportMarker, noteMinimap, paragraphNumbers, wordCountDetails, keepEditingToolbar). Turning a toggle off undoes its tweak at once; disabling
    the plugin undoes all. Tweaks with numbers (widths, margins) have sliders, shown under their toggle only while it is on; the
    CSS is rebuilt from the settings on every change.
 
@@ -48,6 +48,11 @@
    tab, drawn from the note's text, with a frame over the part the tab
    shows; a click or a drag on it scrolls the note, and a button in the tab
    header shows or hides it; details above class NoteMinimaps.
+
+   Paragraph numbers (2026-12-01): a small faint number left of every
+   paragraph in Reading view and Live Preview, outside the text column, so spacing and
+   margins stay as they are. Off in every note until the button in the tab
+   header turns it on for that note; details above class ParagraphNumbers.
 
    Requirements (2026-12-01): a tweak that needs a plugin or a file lists it
    in `requires`; the settings tab marks each with a check or an x and
@@ -147,7 +152,10 @@
    There is no node on this machine. `gjs main.js` parses the whole file
    before running it: a SyntaxError means broken code, while
    "ReferenceError: require is not defined" means the syntax is fine. */
-const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField } = require("obsidian");
+// CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
+const { ViewPlugin, Decoration } = require("@codemirror/view");
+const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
 
 const KEEP_ALL = 1e7; // px: larger than any note, so nothing is detached
 const SIDE_FIGURE = /\|(left|right)\]\]/; // the end of ![[fig|left]] or ![[fig|right]] in a note's text
@@ -442,6 +450,43 @@ const CSS_SUBTLE_CALLOUTS = (settings) => `
 .callout[data-callout="important"] {
   --callout-color: 150, 155, 162;
   background-color: rgba(150, 155, 162, ${settings.calloutBg / 100});
+}
+`;
+
+/* Paragraph numbers (2026-12-01): the number class ParagraphNumbers writes
+   into data-para of each paragraph, drawn by ::before only in a note whose
+   view has PARA_ON_CLASS. In Reading view the attribute sits on the <p>, in
+   Live Preview on the paragraph's first .cm-line (source mode gets none).
+   position: absolute takes the number out of the
+   flow, so the text, its spacing and its margins do not move; right: 100%
+   puts it just left of the paragraph's box, plus the gap. position:
+   relative on the paragraph only anchors the number (no offsets, so it
+   moves nothing). The line height is scaled by the font-size ratio so the
+   smaller digits sit on the paragraph's first line. */
+const PARA_FONT_SCALE = 0.75; // number size relative to the paragraph text
+const CSS_PARAGRAPH_NUMBERS = (settings) => `
+.interface-tweaks-para-numbers-on .markdown-preview-view p[data-para],
+.interface-tweaks-para-numbers-on .markdown-source-view.is-live-preview .cm-line[data-para] {
+  position: relative;
+}
+
+.interface-tweaks-para-numbers-on .markdown-preview-view p[data-para]::before,
+.interface-tweaks-para-numbers-on .markdown-source-view.is-live-preview .cm-line[data-para]::before {
+  content: attr(data-para);
+  position: absolute;
+  top: 0;
+  right: 100%;
+  margin-right: ${settings.paraNumberGap}em;
+  font-size: ${PARA_FONT_SCALE}em;
+  line-height: calc(var(--line-height-normal) * 1em / ${PARA_FONT_SCALE});
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  opacity: ${settings.paraNumberOpacity / 100};
+  text-align: right;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
 }
 `;
 
@@ -993,6 +1038,16 @@ const GROUPS = [
           { key: "minimapMarkerStrength", name: "Marker strength", unit: "%", min: 50, max: 150, step: 5, default: 90 },
         ],
       },
+      {
+        key: "paragraphNumbers",
+        name: "Paragraph numbers",
+        desc: "A small faint number left of every paragraph (Reading view and Live Preview), outside the text, so spacing does not change. Off in every note; the numbered-list button in the tab header turns it on or off for that note. While editing, a new paragraph gets its number when the note is saved.",
+        css: CSS_PARAGRAPH_NUMBERS,
+        sliders: [
+          { key: "paraNumberGap", name: "Gap between number and text", unit: "em", min: 0.2, max: 2, step: 0.1, default: 0.6 },
+          { key: "paraNumberOpacity", name: "Number opacity", unit: "%", min: 20, max: 100, step: 5, default: 60 },
+        ],
+      },
     ],
   },
   {
@@ -1398,6 +1453,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Minimap for notes: one strip per note tab while on
     this.noteMinimaps = new NoteMinimaps(this);
     this.app.workspace.onLayoutReady(() => this.noteMinimaps.setEnabled(this.settings.noteMinimap));
+    // Paragraph numbers: a post-processor numbers the paragraphs, a header button per note tab shows them
+    this.paragraphNumbers = new ParagraphNumbers(this);
+    this.app.workspace.onLayoutReady(() => this.paragraphNumbers.setEnabled(this.settings.paragraphNumbers));
   }
 
   setUpHyphenation() {
@@ -1469,6 +1527,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.keepEditingToolbar) this.keepEditingToolbar.setEnabled(this.settings.keepEditingToolbar);
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker);
     if (this.noteMinimaps) this.noteMinimaps.setEnabled(this.settings.noteMinimap);
+    if (this.paragraphNumbers) this.paragraphNumbers.setEnabled(this.settings.paragraphNumbers);
 
     const signature = this.hyphSignature();
     if (signature !== this.lastHyphSignature) {
@@ -1496,6 +1555,7 @@ module.exports = class InterfaceTweaks extends Plugin {
       settings.otherNotesLanguage,
       settings.mocLeftAlign,
       settings.exerciseChecks,
+      settings.paragraphNumbers,
     ]);
   }
 
@@ -1967,6 +2027,8 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(false);
     // Removes every strip, header button, listener and observer, and gives back the reserved width
     if (this.noteMinimaps) this.noteMinimaps.setEnabled(false);
+    // Removes every header button and the class that shows the numbers
+    if (this.paragraphNumbers) this.paragraphNumbers.setEnabled(false);
     for (const styleEl of this.styleEls.values()) styleEl.remove();
     this.styleEls.clear();
     this.removeExplorerMarks();
@@ -3957,5 +4019,229 @@ class NoteMinimaps {
     const frameTop = this.stripY(state, event) - state.drag.grab;
     const line = lineForFrameTop(state.parsed.rowStart, frameTop, state.geometry.height, state.stripEl.clientHeight);
     this.scrollToLine(state, line, false);
+  }
+}
+
+/* Paragraph numbers (2026-12-01). The look is CSS_PARAGRAPH_NUMBERS.
+
+   Numbering: Reading view renders only the blocks near the viewport and
+   detaches the rest (see "Side figures fully rendered" in the header), so a
+   CSS counter would count only the rendered paragraphs and number them
+   wrong further down. The numbers come from the metadata cache instead: its
+   sections of type "paragraph", in order, minus those that hold only an
+   embed (a side figure line has no text to number). A Markdown
+   post-processor looks up its section's first line (context.getSectionInfo)
+   among them and writes the number into data-para of the section's <p>.
+   Headings, lists, callouts, tables, code and math are other section types
+   and get no number. The numbering of a note is built once per cache
+   change, keyed by the cache's sections array, not once per paragraph.
+
+   Live Preview has no <p>: every line is a .cm-line of CodeMirror. A
+   CodeMirror view plugin gives the first line of each numbered paragraph a
+   line decoration with the same data-para. The cache follows the saved
+   file, so: while typing, the decorations move with their lines (mapped
+   through each change); when the cache reports the saved note, the editors
+   showing it are numbered again (PARA_REFRESH), and a new paragraph gets
+   its number then. A tab that opens another note replaces the whole text;
+   the plugin sees the note's path change and numbers it again.
+
+   Showing: while the toggle is on, every paragraph gets its number, but CSS
+   draws it only in a tab whose view has PARA_ON_CLASS. The header button
+   (view.addAction, like the minimap's, so the two sit side by side) adds or
+   removes that class, so turning the numbers on or off needs no re-render.
+   On/off is kept per note path while Obsidian runs (not saved): every note
+   starts off, and a note turned on shows numbers in every tab that has it. */
+const PARA_ATTR = "data-para"; // read by CSS_PARAGRAPH_NUMBERS
+const PARA_ON_CLASS = "interface-tweaks-para-numbers-on"; // on a note view whose numbers show
+const PARA_ICON = "lucide-list-ordered"; // in Obsidian 1.15.1's icon set (obsidian.asar)
+const PARA_BUTTON_TITLE = "Show or hide paragraph numbers";
+const PARA_ACTIVE_CLASS = "is-active"; // app.css: .clickable-icon.is-active gets the active icon colour
+// A paragraph that is only an embed, ![[fig|left]] or ![alt](img.png): not numbered
+const EMBED_ONLY = /^(!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\))$/;
+// Sent to an editor to number its note again; the value is the saved text, or null for the editor's own
+const PARA_REFRESH = StateEffect.define();
+
+class ParagraphNumbers {
+  constructor(plugin) {
+    this.app = plugin.app;
+    this.plugin = plugin;
+    this.enabled = false; // the settings toggle, set by setEnabled()
+    this.buttons = new Map(); // note view -> its header button
+    this.shownPaths = new Set(); // notes whose numbers the button turned on
+    this.numbering = new WeakMap(); // cache sections array -> Map(first line -> number)
+
+    // Registered once; it reads the toggle itself, and apply() re-renders when the toggle changes
+    plugin.registerMarkdownPostProcessor((el, context) => this.numberSection(el, context));
+    // Live Preview: line decorations, numbered again when the cache reports the saved note
+    plugin.registerEditorExtension(this.editorExtension());
+    plugin.registerEvent(this.app.metadataCache.on("changed", (file, data) => this.refreshEditors(file, data)));
+
+    const workspace = this.app.workspace;
+    const onWorkspaceChange = () => this.refresh();
+    plugin.registerEvent(workspace.on("layout-change", onWorkspaceChange));
+    plugin.registerEvent(workspace.on("window-open", onWorkspaceChange));
+    plugin.registerEvent(workspace.on("window-close", onWorkspaceChange));
+    // A tab that opens another note shows that note's on/off state
+    plugin.registerEvent(workspace.on("file-open", onWorkspaceChange));
+    // A renamed note keeps its numbers on
+    plugin.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        if (!this.shownPaths.delete(oldPath)) return;
+        this.shownPaths.add(file.path);
+        this.refresh();
+      })
+    );
+  }
+
+  /* The settings toggle. On: a button in every note tab. Off: every button
+     and every PARA_ON_CLASS removed; the on/off list of notes is kept. */
+  setEnabled(enabled) {
+    const changed = enabled !== this.enabled;
+    this.enabled = enabled;
+    if (enabled) {
+      this.refresh();
+    } else {
+      for (const view of [...this.buttons.keys()]) this.forget(view);
+    }
+    // apply() calls this on every setting change: the editors are numbered again only when the toggle changed
+    if (changed) this.refreshEditors(null, null);
+  }
+
+  /* Number again the editors that show a note (all of them for null), from
+     the given text, or from the editor's own text for null */
+  refreshEditors(file, text) {
+    for (const leaf of this.app.workspace.getLeavesOfType(MARKDOWN_VIEW_TYPE)) {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView) || (file && view.file !== file)) continue;
+      const cm = view.editor?.cm;
+      if (isUsableEditor(cm)) cm.dispatch({ effects: PARA_REFRESH.of(text) });
+    }
+  }
+
+  /* The CodeMirror view plugin of every editor. Its decorations are rebuilt
+     on PARA_REFRESH or a new note in the editor, and otherwise only mapped
+     through the edits, so typing costs no lookup. */
+  editorExtension() {
+    const numbers = this;
+    class ParagraphLineNumbers {
+      constructor(cm) {
+        this.path = numbers.pathOf(cm.state);
+        this.decorations = numbers.lineDecorations(cm.state, null);
+      }
+
+      update(update) {
+        const effects = update.transactions.flatMap((transaction) => transaction.effects);
+        const refresh = effects.find((effect) => effect.is(PARA_REFRESH));
+        const path = numbers.pathOf(update.state);
+        if (refresh || path !== this.path) {
+          this.path = path;
+          this.decorations = numbers.lineDecorations(update.state, refresh ? refresh.value : null);
+        } else if (update.docChanged) {
+          this.decorations = this.decorations.map(update.changes);
+        }
+      }
+    }
+    return ViewPlugin.fromClass(ParagraphLineNumbers, { decorations: (plugin) => plugin.decorations });
+  }
+
+  // Path of the note an editor shows (editorInfoField: its MarkdownView), or null
+  pathOf(state) {
+    return state.field(editorInfoField, false)?.file?.path ?? null;
+  }
+
+  /* A data-para line decoration on the first line of every numbered
+     paragraph; none while the toggle is off or before the note is cached.
+     text: the saved text the cache was built from, null for the editor's. */
+  lineDecorations(state, text) {
+    const builder = new RangeSetBuilder();
+    const file = state.field(editorInfoField, false)?.file;
+    const sections = this.plugin.settings.paragraphNumbers && file ? this.app.metadataCache.getFileCache(file)?.sections : null;
+    if (!sections) return builder.finish();
+    const doc = state.doc;
+    for (const [line, number] of this.numbersOf(sections, text ?? doc.toString())) {
+      // The cache counts lines from 0, doc.line() from 1; a line past the end is from an older save
+      if (line + 1 > doc.lines) break;
+      const from = doc.line(line + 1).from;
+      builder.add(from, from, Decoration.line({ attributes: { [PARA_ATTR]: String(number) } }));
+    }
+    return builder.finish();
+  }
+
+  // Add a button to new note tabs, drop the closed ones, set each tab's class
+  refresh() {
+    if (!this.enabled) return;
+    const views = this.app.workspace
+      .getLeavesOfType(MARKDOWN_VIEW_TYPE)
+      .map((leaf) => leaf.view)
+      // A tab not shown yet holds a placeholder view (see NoteMinimaps.refresh)
+      .filter((view) => view instanceof MarkdownView);
+
+    for (const view of [...this.buttons.keys()]) {
+      if (!views.includes(view)) this.forget(view);
+    }
+    for (const view of views) {
+      if (!this.buttons.has(view)) {
+        this.buttons.set(view, view.addAction(PARA_ICON, PARA_BUTTON_TITLE, () => this.toggleNote(view)));
+      }
+      this.applyClass(view);
+    }
+  }
+
+  // Remove a tab's button and class
+  forget(view) {
+    this.buttons.get(view).remove();
+    view.containerEl.classList.remove(PARA_ON_CLASS);
+    this.buttons.delete(view);
+  }
+
+  // The header button: turn the numbers of this tab's note on or off, in every tab that has it
+  toggleNote(view) {
+    const path = view.file?.path;
+    if (!path) return;
+    if (this.shownPaths.has(path)) {
+      this.shownPaths.delete(path);
+    } else {
+      this.shownPaths.add(path);
+    }
+    for (const otherView of this.buttons.keys()) this.applyClass(otherView);
+  }
+
+  // Show or hide a tab's numbers by its note's state; the button follows
+  applyClass(view) {
+    const shown = !!view.file && this.shownPaths.has(view.file.path);
+    view.containerEl.classList.toggle(PARA_ON_CLASS, shown);
+    this.buttons.get(view)?.classList.toggle(PARA_ACTIVE_CLASS, shown);
+  }
+
+  // Markdown post-processor: write the paragraph's number into its <p>
+  numberSection(el, context) {
+    if (!this.plugin.settings.paragraphNumbers) return;
+    const info = context.getSectionInfo(el);
+    const paragraph = el.querySelector(":scope > p");
+    if (!info || !paragraph) return;
+    const file = this.app.vault.getAbstractFileByPath(context.sourcePath);
+    if (!(file instanceof TFile)) return;
+    const sections = this.app.metadataCache.getFileCache(file)?.sections;
+    if (!sections) return;
+    const number = this.numbersOf(sections, info.text).get(info.lineStart);
+    if (number !== undefined) paragraph.setAttribute(PARA_ATTR, String(number));
+  }
+
+  /* First line -> number of every numbered paragraph of a note. Both line
+     numbers count from 0 (getSectionInfo, the cache's position.start.line). */
+  numbersOf(sections, text) {
+    let numbers = this.numbering.get(sections);
+    if (numbers) return numbers;
+    numbers = new Map();
+    let count = 0;
+    for (const section of sections) {
+      if (section.type !== "paragraph") continue;
+      const source = text.slice(section.position.start.offset, section.position.end.offset).trim();
+      if (EMBED_ONLY.test(source)) continue;
+      count += 1;
+      numbers.set(section.position.start.line, count);
+    }
+    this.numbering.set(sections, numbers);
+    return numbers;
   }
 }
