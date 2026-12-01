@@ -2,16 +2,17 @@
 
 An Obsidian plugin that gathers small interface tweaks for one study vault, each behind its own toggle in Settings > Interface Tweaks, one tab per group. Turning a toggle off undoes its tweak at once; disabling the plugin undoes them all.
 
-The plugin is written for a specific vault. Some tweaks assume its layout: the ticket board opens `sire/tickets/ticket-queue.md`, exercise checks work in folders named `exercitii/` or `exercises/`, and hyphenation picks English or Romanian by a list of folders.
+The plugin is written for a specific vault. Some tweaks assume its layout: the ticket board opens `sire/tickets/ticket-queue.md`, exercise checks work in folders named `exercitii/` or `exercises/`, and hyphenation picks Romanian or English by two folder lists (notes in neither follow a setting).
 
 ## What it does
 
 | Group | Tweaks |
 |---|---|
 | Reading view | Side figures (`![[fig\|left]]`, `![[fig\|right]]`) and keeping their notes fully rendered, compact math and prose spacing, text alignment, hyphenation (Romanian and English), left-aligned MOC notes |
-| Editor and Reading view | Wider text, subtle callouts |
+| Editor and Reading view | Wider text, subtle callouts, a minimap beside every note, left or right (click or drag to scroll, a header button hides it per tab) |
 | Left and right sidebar | Hide the help button and the backlinks, properties and outgoing links tabs; a ribbon button that opens these settings |
-| Status bar | Hide the backlinks and properties counts, the sync icon and the Editing Toolbar button; font size button; zoom button; Git menu on the Git plugin's branch name |
+| Status bar | Hide the backlinks and properties counts, the sync icon, the Editing Toolbar button and the Git status icon; font size button; zoom button; character count moved to a tooltip on the word count; Git menu on the Git plugin's branch name |
+| PDF | A marker in the thumbnail sidebar showing the part of each page the main view shows (frame or bar, adjustable strength) |
 | Progress | Done marks in the file explorer, exercise checks, exercise counts |
 | Tickets | Ticket board button, read-only ticket board, compact Kanban lane headers |
 

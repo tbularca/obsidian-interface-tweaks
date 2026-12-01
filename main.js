@@ -7,7 +7,7 @@
    How a toggle works: every tweak that has CSS owns a <style> element, present
    in the page only while its toggle is on. Some tweaks also run code
    (sideFiguresFullRender, mocLeftAlign, doneMarks, exerciseChecks,
-   exerciseCounts). Turning a toggle off undoes its tweak at once; disabling
+   exerciseCounts, pdfViewportMarker, noteMinimap, wordCountDetails). Turning a toggle off undoes its tweak at once; disabling
    the plugin undoes all. Tweaks with numbers (widths, margins) have sliders, shown under their toggle only while it is on; the
    CSS is rebuilt from the settings on every change.
 
@@ -38,6 +38,16 @@
 
    Git menu (2026-12-01): a click on the Git plugin's branch name in the
    status bar opens a menu of its main commands; details above class GitMenu.
+
+   Viewport marker in PDF thumbnails (2026-12-01): in the thumbnail sidebar
+   of every PDF tab, a frame or a bar over each visible page's thumbnail
+   shows the part of it the main view shows; details above class
+   PdfViewportMarkers.
+
+   Minimap for notes (2026-12-01): a strip on the left or right edge (Side setting) of every note
+   tab, drawn from the note's text, with a frame over the part the tab
+   shows; a click or a drag on it scrolls the note, and a button in the tab
+   header shows or hides it; details above class NoteMinimaps.
 
    Requirements (2026-12-01): a tweak that needs a plugin or a file lists it
    in `requires`; the settings tab marks each with a check or an x and
@@ -105,8 +115,10 @@
    side), diacritics folded to plain letters because the notes are written
    without them (647 patterns -> 578, merged by the higher digit); English
    from Knuth's hyphen.tex (4447 patterns + 14 exceptions; 2 left, 3 right),
-   unmodified content, whose notice allows unlimited redistribution. Notes in
-   the English folders setting use English, all others Romanian. Skipped:
+   unmodified content, whose notice allows unlimited redistribution. A note's
+   language comes from the Romanian folders and English folders settings, the
+   most specific folder winning; notes in neither list follow the "Language
+   of other notes" setting (Romanian, English or none). Skipped:
    headings, callout titles, code, math, external links, words with a capital
    after the first letter (acronyms), MOC notes when mocLeftAlign is on.
    Changing a setting re-renders the open notes, so soft hyphens never linger.
@@ -135,7 +147,7 @@
    There is no node on this machine. `gjs main.js` parses the whole file
    before running it: a SyntaxError means broken code, while
    "ReferenceError: require is not defined" means the syntax is fine. */
-const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip } = require("obsidian");
 
 const KEEP_ALL = 1e7; // px: larger than any note, so nothing is detached
 const SIDE_FIGURE = /\|(left|right)\]\]/; // the end of ![[fig|left]] or ![[fig|right]] in a note's text
@@ -511,6 +523,16 @@ const CSS_ZOOM_PANEL = () =>
 
 /* Git menu (2026-12-01): the panel has the font size panel's look under its
    own class names (class GitMenu, end of file), its actions one per line. */
+/* Character count on hover (2026-12-01): the word count core plugin
+   fills its status bar item with two segments, words then characters
+   (1.15.1 app.js: wordEl, then charEl, both span.status-bar-item-segment),
+   so the second one is the character count. */
+const CSS_WORD_COUNT_DETAILS = () => `
+.status-bar-item.plugin-word-count .status-bar-item-segment:nth-child(2) {
+  display: none;
+}
+`;
+
 const CSS_GIT_MENU = () =>
   CSS_FONT_SIZE_PANEL().replaceAll("interface-tweaks-font", "interface-tweaks-git") +
   `
@@ -531,6 +553,113 @@ const CSS_GIT_MENU = () =>
   height: var(--icon-xs);
 }
 `;
+
+/* Viewport marker in PDF thumbnails (2026-12-01): the look of the marker
+   class PdfViewportMarkers (end of file) puts in a thumbnail. Its position
+   and size come from the code, in % of the thumbnail. A thumbnail is
+   position: relative with a content-box border (Obsidian 1.15.1 app.css),
+   so the % map onto the page image. pointer-events: none lets clicks reach
+   the thumbnail link under it. color-mix() keeps the fill a tint of the
+   accent colour (Obsidian's own CSS uses color-mix).
+   Strength (2026-12-01: up to 100% it was too faint): up to 100% it
+   is the opacity (0 to 1, hence the division by 100); from 100% to 150%
+   the opacity stays 1 and the boost (0 to 1) thickens the border and the
+   bar and darkens the fill, up to the *_MAX values below. */
+const VIEWPORT_MARKER_BORDER_PX = 1; // frame border at 100% and below
+const VIEWPORT_MARKER_BORDER_MAX_PX = 3; // frame border at 150%
+const VIEWPORT_MARKER_FILL_PCT = 10; // frame fill (share of accent colour) at 100% and below
+const VIEWPORT_MARKER_FILL_MAX_PCT = 35; // frame fill at 150%
+const VIEWPORT_MARKER_BAR_PX = 3; // bar width at 100% and below
+const VIEWPORT_MARKER_BAR_MAX_PX = 6; // bar width at 150%
+const VIEWPORT_MARKER_BOOST_SPAN = 0.5; // strength above 100% that reaches the *_MAX values (150% - 100%)
+
+// Linear step from `low` (boost 0) to `high` (boost 1), rounded to 2 decimals so the CSS gets 1.8px, not 1.7999999999999998px
+const lerp = (low, high, boost) => Math.round((low + (high - low) * boost) * 100) / 100;
+
+/* The marker's look at a strength in % (see above): opacity, frame border
+   in px, frame fill in % of the accent colour, bar width in px. Shared by
+   the PDF marker and the frame of the note minimap, so both look the same. */
+function viewportMarkerLook(strengthPct) {
+  const strength = strengthPct / 100;
+  const boost = Math.min(Math.max((strength - 1) / VIEWPORT_MARKER_BOOST_SPAN, 0), 1);
+  return {
+    opacity: Math.min(strength, 1),
+    border: lerp(VIEWPORT_MARKER_BORDER_PX, VIEWPORT_MARKER_BORDER_MAX_PX, boost),
+    fill: lerp(VIEWPORT_MARKER_FILL_PCT, VIEWPORT_MARKER_FILL_MAX_PCT, boost),
+    bar: lerp(VIEWPORT_MARKER_BAR_PX, VIEWPORT_MARKER_BAR_MAX_PX, boost),
+  };
+}
+
+// The frame's border, corners and fill, one declaration per line, indented for a rule body
+const viewportFrameRules = ({ border, fill }) =>
+  [
+    `border: ${border}px solid var(--interactive-accent);`,
+    "border-radius: 2px;",
+    `background-color: color-mix(in srgb, var(--interactive-accent) ${fill}%, transparent);`,
+  ].join("\n  ");
+
+const CSS_PDF_VIEWPORT_MARKER = (settings) => {
+  const look = viewportMarkerLook(settings.pdfViewportMarkerStrength);
+  const { opacity, bar } = look;
+  return `
+.interface-tweaks-viewport-marker {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  opacity: ${opacity};
+}
+
+.interface-tweaks-viewport-marker.mod-frame {
+  ${viewportFrameRules(look)}
+}
+
+.interface-tweaks-viewport-marker.mod-bar {
+  left: 0;
+  width: ${bar}px;
+  background-color: var(--interactive-accent);
+}
+`;
+};
+
+/* Minimap for notes (2026-12-01): the look of the strip class NoteMinimaps
+   (end of file) puts on the left or right of a note tab (the Side setting,
+   2026-12-01). Its top and height come from the code (those of the
+   tab's content); the width is the slider's, and the same width is kept
+   free on that side of the content. The frame has the
+   PDF marker's look at this tweak's own strength; pointer-events: none
+   lets the strip under it take the clicks and drags. */
+const CSS_NOTE_MINIMAP = (settings) => {
+  const look = viewportMarkerLook(settings.minimapMarkerStrength);
+  const right = settings.minimapSide === "right";
+  return `
+.interface-tweaks-minimap {
+  position: absolute;
+  ${right ? "right" : "left"}: 0;
+  width: ${settings.minimapWidth}px;
+  overflow: hidden;
+  border-inline-${right ? "start" : "end"}: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+  user-select: none;
+  touch-action: none;
+}
+
+.interface-tweaks-minimap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.interface-tweaks-minimap-frame {
+  position: absolute;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  opacity: ${look.opacity};
+  ${viewportFrameRules(look)}
+}
+`;
+};
 
 // A path as a CSS string value: a backslash or a double quote would end it early
 const cssString = (text) => '"' + text.replace(/[\\"]/g, "\\$&") + '"';
@@ -729,6 +858,7 @@ const BACKLINKS_CORE = corePlugin("backlink", "Backlinks");
 const PROPERTIES_CORE = corePlugin("properties", "Properties");
 const OUTGOING_LINKS_CORE = corePlugin("outgoing-link", "Outgoing links");
 const SYNC_CORE = corePlugin("sync", "Sync");
+const WORD_COUNT_CORE = corePlugin("word-count", "Word count");
 const TICKET_BOARD_FILE = vaultFile(BOARD_PATH);
 
 const MET_MARK = "✓"; // check mark
@@ -784,15 +914,30 @@ const GROUPS = [
       {
         key: "hyphenation",
         name: "Hyphenation",
-        desc: "Long words split at line ends by TeX patterns, with either alignment. Romanian, English in the folders below.",
+        desc: "Long words split at line ends by TeX patterns, with either alignment. The language comes from the folder lists below.",
         sliders: [
           { key: "hyphMinWord", name: "Shortest word to hyphenate", unit: "letters", min: 4, max: 12, step: 1, default: 6 },
         ],
+        // 2026-12-01: a list per language plus a choice for the rest; "ro" keeps the old behaviour
+        dropdowns: [
+          {
+            key: "otherNotesLanguage",
+            name: "Language of other notes (outside both lists)",
+            options: { ro: "Romanian", en: "English", none: "No hyphenation" },
+            default: "ro",
+          },
+        ],
         texts: [
+          {
+            key: "romanianFolders",
+            name: "Romanian folders",
+            desc: "Comma-separated vault folders hyphenated with the Romanian patterns.",
+            default: "Y1H1_analiza, Y1H1_algad, Y1H1_pclp, Y1H1_eia, Y1H1_infoap, Y1H1_engleza, Y1H1_gac, matematica_baza, materii",
+          },
           {
             key: "englishFolders",
             name: "English folders",
-            desc: "Comma-separated vault folders; notes anywhere else use the Romanian patterns.",
+            desc: "Comma-separated vault folders hyphenated with the English patterns. A folder listed inside another listed folder wins over it.",
             default: "ccna, c_cpp, misc, development, psychology, security, networking, projects, network_designs",
           },
         ],
@@ -825,6 +970,21 @@ const GROUPS = [
         css: CSS_SUBTLE_CALLOUTS,
         sliders: [
           { key: "calloutBg", name: "Background strength", unit: "%", min: 0, max: 20, step: 1, default: 6 },
+        ],
+      },
+      {
+        key: "noteMinimap",
+        name: "Minimap for notes",
+        desc: "A strip beside every note (left or right), drawn from its text, with a frame over the part in view (exact while editing, approximate in Reading view). Click or drag it to scroll; the list button in the tab header shows or hides it for that tab.",
+        css: CSS_NOTE_MINIMAP,
+        dropdowns: [
+          { key: "minimapSide", name: "Side", options: { left: "Left", right: "Right" }, default: "left" },
+        ],
+        sliders: [
+          { key: "minimapWidth", name: "Strip width", unit: "px", min: 60, max: 160, step: 5, default: 90 },
+          // 100% = the first look (plain text at 0.45 alpha); 30% by default, subtler (2026-12-01)
+          { key: "minimapTextOpacity", name: "Minimap text opacity", unit: "%", min: 10, max: 100, step: 5, default: 30 },
+          { key: "minimapMarkerStrength", name: "Marker strength", unit: "%", min: 50, max: 150, step: 5, default: 90 },
         ],
       },
     ],
@@ -904,6 +1064,15 @@ const GROUPS = [
         css: hide(".status-bar-item.editingToolbar-statusbar-button"),
       },
       {
+        // The Git plugin's status item: icon div + text div, classes "obsidian-git-statusbar-" + icon/text (its main.js)
+        key: "hideGitStatusIcon",
+        name: "Hide Git status icon",
+        desc: "The Git plugin's check (ready) or globe (offline) icon; its messages (commit, push, pull) stay.",
+        requires: [GIT_PLUGIN],
+        css: hide(".obsidian-git-statusbar-icon"),
+        default: false, // shown unless turned on (2026-12-01)
+      },
+      {
         key: "fontSizeButton",
         name: "Font size button",
         desc: "A button with the font size; click it for up/down arrows and a slider, click again or elsewhere to collapse it.",
@@ -917,11 +1086,36 @@ const GROUPS = [
         css: CSS_ZOOM_PANEL,
       },
       {
+        key: "wordCountDetails",
+        name: "Character count on hover",
+        desc: "Hides the character count next to the word count; hovering the word count shows it, with the characters, lines and paragraphs of the note or the selection in its source text.",
+        requires: [WORD_COUNT_CORE],
+        css: CSS_WORD_COUNT_DETAILS,
+      },
+      {
         key: "gitMenu",
         name: "Git menu",
         desc: "A click on the Git plugin's branch name opens a menu: commit, sync, pull, push, switch or create a branch, source control and history. Off: the click only switches branch.",
         requires: [GIT_PLUGIN],
         css: CSS_GIT_MENU,
+      },
+    ],
+  },
+  {
+    // Tweaks of the PDF view only (the zoom button covers every file type, so it stays in Status bar)
+    name: "PDF",
+    items: [
+      {
+        key: "pdfViewportMarker",
+        name: "Viewport marker in PDF thumbnails",
+        desc: "In a PDF's thumbnail sidebar, marks the part of each page the main view shows: a frame over the thumbnail, or a bar on its left edge.",
+        css: CSS_PDF_VIEWPORT_MARKER,
+        dropdowns: [
+          { key: "pdfViewportMarkerStyle", name: "Marker style", options: { frame: "Frame", bar: "Bar" }, default: "frame" },
+        ],
+        sliders: [
+          { key: "pdfViewportMarkerStrength", name: "Marker strength", unit: "%", min: 50, max: 150, step: 5, default: 120 },
+        ],
       },
     ],
   },
@@ -975,16 +1169,29 @@ const GROUPS = [
 
 const ITEMS = GROUPS.flatMap((group) => group.items);
 
-// The sliders and text fields shown under an item's toggle
-const subSettings = (item) => [...(item.sliders || []), ...(item.texts || [])];
+// The sliders, text fields and dropdowns shown under an item's toggle
+const subSettings = (item) => [...(item.sliders || []), ...(item.texts || []), ...(item.dropdowns || [])];
 
 /* Default value of every settings key: a dropdown starts on its `default`
-   option, a toggle is on unless its item says `default: false`, a slider or
-   a text field has its own `default`. */
+   option, a toggle is on unless its item says `default: false`, a slider,
+   a text field or a dropdown under a toggle has its own `default`. */
 const DEFAULTS = Object.fromEntries([
   ...ITEMS.map((item) => [item.key, item.type === "dropdown" ? item.default : item.default !== false]),
   ...ITEMS.flatMap((item) => subSettings(item).map((sub) => [sub.key, sub.default])),
 ]);
+
+// Folder-list settings and the language each one sets, in tie-break order (Romanian first)
+const HYPH_FOLDER_LISTS = [
+  ["romanianFolders", "ro"],
+  ["englishFolders", "en"],
+];
+
+// A comma-separated folders setting as clean folder paths, without empty entries or edge slashes
+const folderList = (text) =>
+  String(text || "")
+    .split(",")
+    .map((folder) => folder.trim().replace(/^\/+|\/+$/g, ""))
+    .filter(Boolean);
 
 // Text the hyphenator leaves alone: a selector list for Element.closest()
 const HYPH_SKIP = [
@@ -1173,6 +1380,15 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Git menu: listens for clicks on the Git plugin's branch name while on
     this.gitMenu = new GitMenu(this);
     this.gitMenu.setEnabled(this.settings.gitMenu);
+    // Character count on hover: one document listener while on
+    this.wordCountDetails = new WordCountDetails(this);
+    this.wordCountDetails.setEnabled(this.settings.wordCountDetails);
+    // Viewport marker in PDF thumbnails: finds each PDF's viewer through the zoom button
+    this.pdfViewportMarkers = new PdfViewportMarkers(this);
+    this.app.workspace.onLayoutReady(() => this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker));
+    // Minimap for notes: one strip per note tab while on
+    this.noteMinimaps = new NoteMinimaps(this);
+    this.app.workspace.onLayoutReady(() => this.noteMinimaps.setEnabled(this.settings.noteMinimap));
   }
 
   setUpHyphenation() {
@@ -1240,6 +1456,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.fontSizeButton) this.fontSizeButton.setVisible(this.settings.fontSizeButton);
     if (this.zoomButton) this.zoomButton.setEnabled(this.settings.zoomButton);
     if (this.gitMenu) this.gitMenu.setEnabled(this.settings.gitMenu);
+    if (this.wordCountDetails) this.wordCountDetails.setEnabled(this.settings.wordCountDetails);
+    if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker);
+    if (this.noteMinimaps) this.noteMinimaps.setEnabled(this.settings.noteMinimap);
 
     const signature = this.hyphSignature();
     if (signature !== this.lastHyphSignature) {
@@ -1262,7 +1481,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     return JSON.stringify([
       settings.hyphenation,
       settings.hyphMinWord,
+      settings.romanianFolders,
       settings.englishFolders,
+      settings.otherNotesLanguage,
       settings.mocLeftAlign,
       settings.exerciseChecks,
     ]);
@@ -1276,13 +1497,36 @@ module.exports = class InterfaceTweaks extends Plugin {
     });
   }
 
-  // True for a note inside one of the folders of the English folders setting
-  isEnglish(path) {
-    return String(this.settings.englishFolders || "")
-      .split(",")
-      .map((folder) => folder.trim().replace(/^\/+|\/+$/g, ""))
-      .filter(Boolean)
-      .some((folder) => path.startsWith(folder + "/"));
+  /* Hyphenation language of a note: "ro", "en" or "none" (2026-12-01).
+     The longest listed folder that contains the note wins, so a subfolder
+     listed in one language overrides its parent listed in the other; a folder
+     in both lists counts as Romanian (checked first). A note in no listed
+     folder takes the "Language of other notes" setting. */
+  hyphLanguage(path) {
+    let language = this.settings.otherNotesLanguage;
+    let matchedLength = -1;
+    for (const [folder, listLanguage] of this.hyphFolders()) {
+      if (path.startsWith(folder + "/") && folder.length > matchedLength) {
+        matchedLength = folder.length;
+        language = listLanguage;
+      }
+    }
+    return language;
+  }
+
+  /* Both folder settings as [folder, language] pairs, Romanian first. The
+     post-processor asks for every rendered block, so the pairs are split
+     once and kept until one of the two settings changes. */
+  hyphFolders() {
+    const source = HYPH_FOLDER_LISTS.map(([key]) => this.settings[key]);
+    const unchanged = this.hyphFoldersSource && source.every((text, index) => text === this.hyphFoldersSource[index]);
+    if (!unchanged) {
+      this.hyphFoldersSource = source;
+      this.hyphFoldersCache = HYPH_FOLDER_LISTS.flatMap(([key, listLanguage]) =>
+        folderList(this.settings[key]).map((folder) => [folder, listLanguage])
+      );
+    }
+    return this.hyphFoldersCache;
   }
 
   // Markdown post-processor: put soft hyphens into the text of one rendered block
@@ -1294,7 +1538,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     // the card sits in the board, so the board is known by its file, not its DOM
     if (file && this.isKanbanBoard(file)) return;
 
-    const hyphenator = this.isEnglish(path) ? this.hyphenators.en : this.hyphenators.ro;
+    const language = this.hyphLanguage(path);
+    if (language === "none") return;
+    const hyphenator = this.hyphenators[language] ?? this.hyphenators.ro; // an unknown saved value falls back to Romanian
     const longWord = new RegExp(`\\p{L}{${this.settings.hyphMinWord},}`, "gu");
     for (const textNode of textNodesOf(el)) {
       if (!textNode.parentElement || textNode.parentElement.closest(HYPH_SKIP)) continue;
@@ -1704,6 +1950,12 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Takes back the CSS zoom of images and other views; a PDF keeps its scale
     if (this.zoomButton) this.zoomButton.setEnabled(false);
     if (this.gitMenu) this.gitMenu.collapse();
+    // A document listener Obsidian does not know about
+    if (this.wordCountDetails) this.wordCountDetails.setEnabled(false);
+    // Removes every marker and the PDF listeners, which Obsidian does not know about
+    if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(false);
+    // Removes every strip, header button, listener and observer, and gives back the reserved width
+    if (this.noteMinimaps) this.noteMinimaps.setEnabled(false);
     for (const styleEl of this.styleEls.values()) styleEl.remove();
     this.styleEls.clear();
     this.removeExplorerMarks();
@@ -1716,7 +1968,8 @@ module.exports = class InterfaceTweaks extends Plugin {
   }
 };
 
-const SUB_SETTING_INDENT = "2em"; // sliders and text fields sit indented under their toggle
+const SUB_SETTING_INDENT = "2em"; // sliders, text fields and dropdowns sit indented under their toggle
+const SUB_SETTING_BAR = "3px solid var(--interactive-accent)"; // left edge that ties a sub-setting to its toggle
 const TEXT_INPUT_WIDTH = "22em";
 const RESET_ICON = "lucide-rotate-ccw";
 const MISSING_PLUGIN_OPACITY = "0.5"; // a row with a missing requirement
@@ -1724,35 +1977,137 @@ const MISSING_PLUGIN_OPACITY = "0.5"; // a row with a missing requirement
 const TAB_GAP = "6px"; // space between the tab buttons
 const TAB_BAR_MARGIN = "12px"; // space under the tab bar
 const ACTIVE_TAB_CLASS = "mod-cta"; // Obsidian's accent button (1.15.1 app.css)
+const WARNING_BUTTON_CLASS = "mod-warning"; // Obsidian's red button (1.15.1 app.css: button.mod-warning)
+
+/* The confirmation asked after a click on "Reset all settings" (2026-12-01: a red button, checked after the press). An Obsidian Modal, not
+   window.confirm(), so it looks like the rest of the app. onConfirm runs only
+   on the red button; Cancel, Esc or a click outside close it with no change. */
+class ResetAllModal extends Modal {
+  constructor(app, onConfirm) {
+    super(app);
+    this.onConfirm = onConfirm;
+  }
+
+  onOpen() {
+    this.titleEl.setText("Reset all Interface Tweaks settings?");
+    this.contentEl.createEl("p", {
+      text: "Every toggle, slider, dropdown and text field goes back to its default, including the Romanian and English folder lists. This cannot be undone.",
+    });
+    const buttons = this.contentEl.createDiv({ cls: "modal-button-container" }); // Obsidian's modal button row
+    buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.close());
+    const confirmButton = buttons.createEl("button", { text: "Reset all", cls: WARNING_BUTTON_CLASS });
+    confirmButton.addEventListener("click", async () => {
+      this.close();
+      await this.onConfirm();
+    });
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+// Whether a search finds this item: its group, name, description or a sub-setting's name
+function itemMatches(group, item, query) {
+  const texts = [group.name, item.name, item.desc || "", ...subSettings(item).map((sub) => sub.name)];
+  return texts.some((text) => text.toLowerCase().includes(query));
+}
 
 /* The Settings > Interface Tweaks tab, drawn from GROUPS (2026-11-22:
-   one tab per group, so each page stays short): a bar with one button per
-   group, then the open group's items, a row per item, and under an item that
-   is on, a row per text field and per slider, each with a reset button. The
-   open tab is remembered while Obsidian runs (activeGroup), not saved. */
+   one tab per group, so each page stays short). At the top, always shown
+   (2026-12-01): a search field over every group and a red "Reset all
+   settings" button. Under it the body (bodyEl): with an empty search, a bar
+   with one button per group, then the open group's items; with a search, the
+   matching items of every group under their group's heading. A row per item,
+   and under an item that is on, a row per dropdown, text field and slider,
+   each with a reset button. The open tab and the search text are remembered
+   while Obsidian runs (activeGroup, query), not saved. Typing redraws only
+   the body, so the search field keeps the focus. */
 class InterfaceTweaksTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
     this.activeGroup = 0; // index in GROUPS of the open tab
+    this.query = ""; // text in the search field
+    this.bodyEl = null; // everything under the top bar, redrawn by drawBody()
   }
 
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    this.addTabBar();
-    for (const item of GROUPS[this.activeGroup].items) {
-      this.addMainRow(item);
-      // Sub-settings only while the toggle is on, indented under it
-      if (!this.plugin.settings[item.key]) continue;
-      for (const textField of item.texts || []) this.addTextRow(textField);
-      for (const slider of item.sliders || []) this.addSliderRow(slider);
+    this.addTopBar();
+    this.bodyEl = containerEl.createDiv();
+    this.drawBody();
+  }
+
+  // Search field and reset button: built once per display(), never by drawBody()
+  addTopBar() {
+    const bar = this.containerEl.createDiv();
+    bar.style.display = "flex";
+    bar.style.alignItems = "center";
+    bar.style.gap = TAB_GAP;
+    bar.style.marginBottom = TAB_BAR_MARGIN;
+
+    const search = new SearchComponent(bar)
+      .setPlaceholder("Search all settings")
+      .setValue(this.query)
+      .onChange((value) => {
+        this.query = value;
+        this.drawBody();
+      });
+    search.containerEl.style.flexGrow = "1"; // the field takes the width the button leaves
+
+    const resetButton = bar.createEl("button", { text: "Reset all settings", cls: WARNING_BUTTON_CLASS });
+    resetButton.addEventListener("click", () => new ResetAllModal(this.app, () => this.resetAll()).open());
+  }
+
+  drawBody() {
+    this.bodyEl.empty();
+    const query = this.query.trim().toLowerCase();
+    if (query) {
+      this.drawSearchResults(query);
+      return;
     }
+    this.addTabBar();
+    for (const item of GROUPS[this.activeGroup].items) this.addItem(item);
+  }
+
+  // Matching items of every group, each group under its own heading
+  drawSearchResults(query) {
+    let found = 0;
+    for (const group of GROUPS) {
+      const items = group.items.filter((item) => itemMatches(group, item, query));
+      if (items.length === 0) continue;
+      found += items.length;
+      new Setting(this.bodyEl).setName(group.name).setHeading();
+      for (const item of items) this.addItem(item);
+    }
+    if (found === 0) this.bodyEl.createEl("p", { text: `No setting matches "${this.query.trim()}".` });
+  }
+
+  addItem(item) {
+    this.addMainRow(item);
+    // Sub-settings only while the toggle is on, indented under it
+    if (!this.plugin.settings[item.key]) return;
+    for (const dropdown of item.dropdowns || []) this.addDropdownRow(dropdown);
+    for (const textField of item.texts || []) this.addTextRow(textField);
+    for (const slider of item.sliders || []) this.addSliderRow(slider);
+  }
+
+  /* Every key back to DEFAULTS. The settings object is changed in place, not
+     replaced, so any code that read plugin.settings earlier sees the new values. */
+  async resetAll() {
+    const settings = this.plugin.settings;
+    for (const key of Object.keys(settings)) delete settings[key];
+    Object.assign(settings, DEFAULTS);
+    await this.plugin.save();
+    this.display();
+    new Notice("Interface Tweaks: all settings reset to their defaults.");
   }
 
   // One button per group; the open one is highlighted, a click opens another
   addTabBar() {
-    const bar = this.containerEl.createDiv();
+    const bar = this.bodyEl.createDiv();
     bar.style.display = "flex";
     bar.style.flexWrap = "wrap"; // narrow window: the buttons wrap instead of overflowing
     bar.style.gap = TAB_GAP;
@@ -1774,7 +2129,7 @@ class InterfaceTweaksTab extends PluginSettingTab {
 
   // The item's own row: a dropdown, or else a toggle
   addMainRow(item) {
-    const row = new Setting(this.containerEl).setName(item.name).setDesc(item.desc);
+    const row = new Setting(this.bodyEl).setName(item.name).setDesc(item.desc);
     if (item.type === "dropdown") {
       row.addDropdown((dropdown) =>
         dropdown
@@ -1786,7 +2141,7 @@ class InterfaceTweaksTab extends PluginSettingTab {
       row.addToggle((toggle) =>
         toggle.setValue(this.plugin.settings[item.key]).onChange(async (value) => {
           await this.setAndSave(item.key, value);
-          if (item.sliders || item.texts) this.display(); // show or hide its sub-settings
+          if (subSettings(item).length > 0) this.display(); // show or hide its sub-settings
         })
       );
     }
@@ -1825,9 +2180,19 @@ class InterfaceTweaksTab extends PluginSettingTab {
     row.setDisabled(true); // Setting.setDisabled also disables the toggle or dropdown
   }
 
+  /* A sub-setting row (dropdown, text field, slider) under its toggle.
+     2026-12-01: the indent alone did not show they belong to the
+     toggle, because the theme draws each row as its own card. So the whole
+     card moves right (margin, not padding) and gets an accent bar on its
+     left edge. */
+  markSubRow(row) {
+    row.settingEl.style.marginInlineStart = SUB_SETTING_INDENT;
+    row.settingEl.style.borderInlineStart = SUB_SETTING_BAR;
+  }
+
   addTextRow(textField) {
-    const row = new Setting(this.containerEl).setName(textField.name).setDesc(textField.desc);
-    row.settingEl.style.paddingInlineStart = SUB_SETTING_INDENT;
+    const row = new Setting(this.bodyEl).setName(textField.name).setDesc(textField.desc);
+    this.markSubRow(row);
     row.addText((text) => {
       text
         .setValue(this.plugin.settings[textField.key])
@@ -1837,13 +2202,28 @@ class InterfaceTweaksTab extends PluginSettingTab {
     this.addResetButton(row, textField);
   }
 
+  // A choice between a few options, under its toggle (e.g. the PDF viewport marker's style)
+  addDropdownRow(dropdown) {
+    const row = new Setting(this.bodyEl)
+      .setName(dropdown.name)
+      .setDesc(`Default: ${dropdown.options[dropdown.default]}`);
+    this.markSubRow(row);
+    row.addDropdown((control) =>
+      control
+        .addOptions(dropdown.options)
+        .setValue(this.plugin.settings[dropdown.key])
+        .onChange((value) => this.setAndSave(dropdown.key, value))
+    );
+    this.addResetButton(row, dropdown);
+  }
+
   addSliderRow(slider) {
     // The row's name shows the current value, so it is rebuilt on every change
     const label = () => `${slider.name}: ${this.plugin.settings[slider.key]} ${slider.unit}`;
-    const row = new Setting(this.containerEl)
+    const row = new Setting(this.bodyEl)
       .setName(label())
       .setDesc(`Default: ${slider.default} ${slider.unit}`);
-    row.settingEl.style.paddingInlineStart = SUB_SETTING_INDENT;
+    this.markSubRow(row);
     row.addSlider((control) =>
       control
         .setLimits(slider.min, slider.max, slider.step)
@@ -1859,7 +2239,7 @@ class InterfaceTweaksTab extends PluginSettingTab {
     this.addResetButton(row, slider);
   }
 
-  // A button that puts a slider or a text field back to its default
+  // A button that puts a slider, a text field or a dropdown back to its default
   addResetButton(row, subSetting) {
     row.addExtraButton((button) =>
       button
@@ -2398,6 +2778,78 @@ class ZoomButton {
    keeps its own behaviour and nothing breaks. */
 
 const GIT_COMMAND_PREFIX = `${GIT_PLUGIN.id}:`;
+const WORD_COUNT_ITEM = ".status-bar-item.plugin-word-count"; // core plugin item: "plugin-" + its id (1.15.1 app.js)
+const WORD_COUNT_TOOLTIP_DELAY_MS = 1000; // hover time before the tooltip shows (2026-12-01); setTooltip stores it in data-tooltip-delay
+// What setTooltip writes on an element: text, side, delay (Obsidian tooltips, 1.15.1 app.js)
+const TOOLTIP_ATTRIBUTES = ["aria-label", "data-tooltip-position", "data-tooltip-delay"];
+
+/* Counts of a note's source text for the word count tooltip. Obsidian's own
+   word and character counts (shown first) skip some Markdown; these count
+   the raw text, so they are labelled as such. */
+function sourceTextCounts(text) {
+  return {
+    characters: text.length,
+    lines: text === "" ? 0 : text.split("\n").length,
+    // A paragraph: a run of non-blank lines between blank lines
+    paragraphs: text.split(/\n\s*\n/).filter((block) => block.trim() !== "").length,
+  };
+}
+
+/* Character count on hover (2026-12-01). The CSS above hides the
+   character segment; this sets the word count item's tooltip each time the
+   pointer comes over it, so the numbers are current. The listener is on the
+   document in the capture phase: it runs before Obsidian's own tooltip
+   handler reads the tooltip text. The text is the selection's when there is
+   one, as Obsidian's counts are. */
+class WordCountDetails {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.abort = null; // AbortController of the listener while on
+  }
+
+  setEnabled(enabled) {
+    if (enabled && !this.abort) {
+      this.abort = new AbortController();
+      document.addEventListener("mouseover", (event) => this.onMouseOver(event), {
+        capture: true,
+        signal: this.abort.signal,
+      });
+    } else if (!enabled && this.abort) {
+      this.abort.abort();
+      this.abort = null;
+      const itemEl = document.querySelector(WORD_COUNT_ITEM);
+      // Take back the tooltip setTooltip wrote
+      if (itemEl) {
+        for (const attribute of TOOLTIP_ATTRIBUTES) itemEl.removeAttribute(attribute);
+      }
+    }
+  }
+
+  onMouseOver(event) {
+    const itemEl = event.target instanceof Element ? event.target.closest(WORD_COUNT_ITEM) : null;
+    if (itemEl) setTooltip(itemEl, this.tooltipText(itemEl), { placement: "top", delay: WORD_COUNT_TOOLTIP_DELAY_MS });
+  }
+
+  /* Two labelled lines (2026-12-01): "Reading view:" with Obsidian's
+     own counts, which skip the Markdown syntax ("123 words, 456 characters",
+     the text of its two segments), and "Source:" with the counts of the raw
+     text. */
+  tooltipText(itemEl) {
+    const lines = [];
+    const obsidianCounts = [...itemEl.querySelectorAll(".status-bar-item-segment")]
+      .map((el) => el.textContent.trim())
+      .filter(Boolean);
+    if (obsidianCounts.length > 0) lines.push(`Reading view: ${obsidianCounts.join(", ")}`);
+    const view = this.plugin.app.workspace.getActiveViewOfType(MarkdownView);
+    if (view) {
+      const selection = view.editor?.getSelection() ?? "";
+      const counts = sourceTextCounts(selection !== "" ? selection : view.getViewData());
+      lines.push(`Source: ${counts.characters} characters, ${counts.lines} lines, ${counts.paragraphs} paragraphs`);
+    }
+    return lines.join("\n");
+  }
+}
+
 // One button per action, in this order; command = the Git plugin's command id
 const GIT_ACTIONS = [
   { command: "commit-smart-specified-message", label: "Commit...", icon: "git-commit-horizontal" },
@@ -2493,5 +2945,934 @@ class GitMenu {
     if (this.panelEl.contains(event.target)) return;
     if (this.anchorEl.contains(event.target)) return;
     this.collapse();
+  }
+}
+
+/* Viewport marker in PDF thumbnails (2026-12-01).
+
+   In the thumbnail sidebar of every open PDF tab, each page the main view
+   shows gets a marker over its thumbnail: a frame covering the visible part
+   of the page (height and width, so it stays right when the page is zoomed
+   wider than the tab), or a bar on the thumbnail's left edge covering only
+   the visible height. Two pages in view: one marker on each.
+
+   DOM (Obsidian 1.15.1 app.js, the pdf view's setup): .pdf-content-container
+   holds .pdf-viewer-container (the main view's scroll container, PDF.js's
+   pdfViewer.container) with .pdfViewer inside it, and .pdf-sidebar-container
+   > .pdf-sidebar-content-wrapper > .pdf-sidebar-content > .pdf-thumbnail-view.
+   The PDF.js thumbnail view (same file) puts one <a> per page in
+   .pdf-thumbnail-view, holding div.thumbnail with data-page-number = the page
+   number. All of them are made when the document loads; drawing a thumbnail
+   later only swaps the .thumbnailImage inside it, so a marker added to the
+   div stays. A new document empties .pdf-thumbnail-view, markers included;
+   they come back on the next update.
+
+   Which pages are visible, and which part of each: pdfViewer._getVisiblePages()
+   (PDF.js, same file), the binary search PDF.js runs for its own rendering.
+   Each entry has id (the page number), view.div (the page) and visibleArea,
+   the visible rectangle in the page's own pixels (null when the whole page is
+   visible). The PDF viewer is found the way the zoom button finds it
+   (ZoomButton.pdfViewerOf). Both are internal, not public API: if an update
+   renames them, no marker appears and nothing breaks.
+
+   When it updates: the viewer's eventBus fires "updateviewarea" at the end of
+   every PDFViewer.update(), which runs on scroll and after a scale change;
+   "pagesloaded" when a document is laid out; "thumbnailrendered" when a
+   thumbnail is drawn. A ResizeObserver on the scroll container covers pane
+   resizes. Every one of these only marks its tab as changed; one
+   requestAnimationFrame per frame then places the markers of the changed
+   tabs, so a burst of events costs one update. The observer and the frames
+   come from the tab's own window, so a PDF in a popout works too (windowOf,
+   WindowFrames). A PDF still loading has no
+   viewer yet, so after a tab change the PDF tabs are looked at again a few
+   times (PDF_RETRY_*, like the zoom button). */
+
+const VIEWPORT_MARKER_CLASS = "interface-tweaks-viewport-marker"; // styled by CSS_PDF_VIEWPORT_MARKER
+const VIEWPORT_MARKER_STYLE_CLASS = { frame: "mod-frame", bar: "mod-bar" }; // settings value -> class
+const THUMBNAIL_VIEW_SELECTOR = ".pdf-thumbnail-view";
+// PDF.js events after which the visible area may have changed (see above)
+const VIEWPORT_MARKER_EVENTS = ["updateviewarea", "pagesloaded", "thumbnailrendered"];
+
+// A length as a percentage of a whole, for a CSS value
+const percentOf = (part, whole) => `${(part / whole) * 100}%`;
+
+/* Popout windows (2026-12-01: a note in a popout kept a blank
+   minimap). A tab dragged out or opened in a new window lives in another
+   window, with its own rendering: frames, ResizeObserver and computed style
+   must come from that window, or they never see its elements change size.
+   Obsidian gives every node its window as el.win (1.15.1 app.js: Node.win =
+   this.doc.defaultView || window), and fires the workspace events
+   "window-open" and "window-close" (app.js) around a popout. */
+const windowOf = (el) => el.win ?? window;
+
+/* One requestAnimationFrame per window for a set of changed items (tabs):
+   each item is handled by its own window's next frame, once, however many
+   times it was asked for. run(item, flag) does the work; flag is true if
+   any of the requests for that item asked for it (e.g. a full repaint). */
+class WindowFrames {
+  constructor(run) {
+    this.run = run;
+    this.pending = new Map(); // window -> Map(item -> flag): what its next frame handles
+    this.requests = new Map(); // window -> its pending requestAnimationFrame id
+  }
+
+  request(win, item, flag = false) {
+    let items = this.pending.get(win);
+    if (!items) {
+      items = new Map();
+      this.pending.set(win, items);
+    }
+    items.set(item, flag || items.get(item) === true);
+    if (this.requests.has(win)) return;
+    const id = win.requestAnimationFrame(() => {
+      this.requests.delete(win);
+      const due = this.pending.get(win) ?? new Map();
+      this.pending.delete(win);
+      for (const [dueItem, dueFlag] of due) this.run(dueItem, dueFlag);
+    });
+    this.requests.set(win, id);
+  }
+
+  /* Drop an item (its tab closed); a window left with nothing to do loses
+     its request, so a closed popout is not kept alive by it */
+  forget(item) {
+    for (const [win, items] of [...this.pending]) {
+      items.delete(item);
+      if (items.size > 0) continue;
+      this.pending.delete(win);
+      if (this.requests.has(win)) win.cancelAnimationFrame(this.requests.get(win));
+      this.requests.delete(win);
+    }
+  }
+
+  cancelAll() {
+    for (const [win, id] of this.requests) win.cancelAnimationFrame(id);
+    this.requests.clear();
+    this.pending.clear();
+  }
+}
+
+class PdfViewportMarkers {
+  constructor(plugin) {
+    this.app = plugin.app;
+    this.plugin = plugin;
+    this.enabled = false; // the settings toggle, set by setEnabled()
+    // view -> { pdfViewer, bus, onChange, resizeObserver }: the PDF tabs being followed
+    this.followed = new Map();
+    // Tabs whose markers the next frame of their window places again
+    this.frames = new WindowFrames((view) => this.placeMarkers(view));
+    this.retryTimer = null; // the pending look for a PDF viewer still loading, or null
+    this.retriesLeft = 0;
+
+    // A tab opened, closed, moved or showing another file: look at the PDF tabs again
+    const onWorkspaceChange = () => {
+      this.retriesLeft = PDF_RETRY_COUNT;
+      this.refresh();
+    };
+    plugin.registerEvent(this.app.workspace.on("layout-change", onWorkspaceChange));
+    plugin.registerEvent(this.app.workspace.on("active-leaf-change", onWorkspaceChange));
+    plugin.registerEvent(this.app.workspace.on("file-open", onWorkspaceChange));
+    plugin.registerEvent(this.app.workspace.on("window-open", onWorkspaceChange));
+    plugin.registerEvent(this.app.workspace.on("window-close", onWorkspaceChange));
+  }
+
+  /* The settings toggle. On: follow every PDF tab and place the markers again
+     (the style may have changed). Off: remove every marker and listener. */
+  setEnabled(enabled) {
+    this.enabled = enabled;
+    if (!enabled) {
+      for (const view of [...this.followed.keys()]) this.unfollow(view);
+      this.frames.cancelAll();
+      if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      return;
+    }
+    this.retriesLeft = PDF_RETRY_COUNT;
+    this.refresh();
+    for (const view of this.followed.keys()) this.markChanged(view);
+  }
+
+  /* Follow the PDF tabs open now, drop the ones that closed or changed
+     viewer, and look again shortly while retries are left. */
+  refresh() {
+    if (!this.enabled) return;
+    const pdfViews = this.app.workspace.getLeavesOfType(PDF_VIEW_TYPE).map((leaf) => leaf.view);
+
+    for (const view of [...this.followed.keys()]) {
+      if (!pdfViews.includes(view)) this.unfollow(view);
+    }
+    for (const view of pdfViews) {
+      const pdfViewer = this.plugin.zoomButton.pdfViewerOf(view);
+      const followed = this.followed.get(view);
+      if (followed && followed.pdfViewer === pdfViewer && followed.bus === pdfViewer?.eventBus) continue;
+      if (followed) this.unfollow(view);
+      // Both internals are needed; after an update that renames one: no markers, nothing attached
+      if (pdfViewer?.eventBus && pdfViewer.container) this.follow(view, pdfViewer);
+    }
+
+    // One timer at a time, however many events asked for a refresh
+    if (pdfViews.length > 0 && this.retriesLeft > 0 && this.retryTimer === null) {
+      this.retriesLeft--;
+      this.retryTimer = window.setTimeout(() => {
+        this.retryTimer = null;
+        this.refresh();
+      }, PDF_RETRY_MS);
+    }
+  }
+
+  // Listen to one PDF tab's viewer and place its markers
+  follow(view, pdfViewer) {
+    const bus = pdfViewer.eventBus;
+    const onChange = () => this.markChanged(view);
+    // The steps that can throw come first, so a throw leaves no listener behind
+    // From the tab's own window: a popout's resizes are not seen by the main window's observers
+    const resizeObserver = new (windowOf(view.containerEl).ResizeObserver)(onChange);
+    resizeObserver.observe(pdfViewer.container);
+    for (const eventName of VIEWPORT_MARKER_EVENTS) bus.on(eventName, onChange);
+    this.followed.set(view, { pdfViewer, bus, onChange, resizeObserver });
+    this.markChanged(view);
+  }
+
+  // Stop listening to a PDF tab and remove its markers
+  unfollow(view) {
+    const { bus, onChange, resizeObserver } = this.followed.get(view);
+    for (const eventName of VIEWPORT_MARKER_EVENTS) bus.off(eventName, onChange);
+    resizeObserver.disconnect();
+    this.followed.delete(view);
+    this.frames.forget(view);
+    for (const markerEl of view.containerEl.querySelectorAll(`.${VIEWPORT_MARKER_CLASS}`)) markerEl.remove();
+  }
+
+  // Ask for the tab's markers to be placed again on the next frame of its window
+  markChanged(view) {
+    this.frames.request(windowOf(view.containerEl), view);
+  }
+
+  /* One marker on the thumbnail of every visible page, sized to the visible
+     part; markers of pages no longer visible are removed. */
+  placeMarkers(view) {
+    const followed = this.followed.get(view);
+    const thumbnailViewEl = view.containerEl.querySelector(THUMBNAIL_VIEW_SELECTOR);
+    if (!followed || !thumbnailViewEl) return;
+    const pdfViewer = followed.pdfViewer;
+    // Internal PDF.js method (see above); missing or changed after an update: no markers
+    const visiblePages =
+      (typeof pdfViewer._getVisiblePages === "function" ? pdfViewer._getVisiblePages()?.views : null) ?? [];
+    const styleClass = VIEWPORT_MARKER_STYLE_CLASS[this.plugin.settings.pdfViewportMarkerStyle] ?? VIEWPORT_MARKER_STYLE_CLASS.frame;
+
+    const placedEls = new Set();
+    for (const page of visiblePages) {
+      const thumbnailEl = thumbnailViewEl.querySelector(`.thumbnail[data-page-number="${page.id}"]`);
+      const pageDiv = page.view?.div;
+      if (!pageDiv) continue;
+      const pageWidth = pageDiv.clientWidth;
+      const pageHeight = pageDiv.clientHeight;
+      if (!thumbnailEl || !pageWidth || !pageHeight) continue;
+
+      const markerEl =
+        thumbnailEl.querySelector(`:scope > .${VIEWPORT_MARKER_CLASS}`) ?? thumbnailEl.createDiv({ cls: VIEWPORT_MARKER_CLASS });
+      markerEl.className = `${VIEWPORT_MARKER_CLASS} ${styleClass}`;
+      const area = page.visibleArea ?? { minX: 0, minY: 0, maxX: pageWidth, maxY: pageHeight };
+      markerEl.style.top = percentOf(area.minY, pageHeight);
+      markerEl.style.height = percentOf(area.maxY - area.minY, pageHeight);
+      // The bar takes its left edge and width from CSS; only the frame follows the width
+      const isFrame = styleClass === VIEWPORT_MARKER_STYLE_CLASS.frame;
+      markerEl.style.left = isFrame ? percentOf(area.minX, pageWidth) : "";
+      markerEl.style.width = isFrame ? percentOf(area.maxX - area.minX, pageWidth) : "";
+      placedEls.add(markerEl);
+    }
+
+    for (const markerEl of thumbnailViewEl.querySelectorAll(`.${VIEWPORT_MARKER_CLASS}`)) {
+      if (!placedEls.has(markerEl)) markerEl.remove();
+    }
+  }
+}
+
+/* Minimap for notes (2026-12-01).
+
+   A strip on the left or right edge (Side setting) of every note tab (Markdown view), in editing
+   and in Reading view, like the minimap of Sublime Text or VS Code but on
+   the left by default, where a PDF tab has its thumbnails. It is drawn on a <canvas>
+   from the note's text: each source line is a bar as long as the line,
+   wrapped onto more rows past MINIMAP_WRAP_CHARS the way the editor wraps a
+   long paragraph. Headings, code blocks, quotes and callouts, and the
+   frontmatter get their own colour, read from the theme's CSS variables, so
+   the strip follows light and dark mode. A frame with the PDF marker's look
+   covers the part of the note the tab shows. When the note is taller than
+   the strip, the strip scrolls with the note (as in VS Code), so the frame
+   always stays on it. A click jumps there (the clicked line in the middle
+   of the tab); dragging moves the frame, and the note with it.
+
+   Place: the strip sits in the view's container (.workspace-leaf-content,
+   position: relative in Obsidian 1.15.1 app.css), at the top and height of
+   the view's content (.view-content). The content gets the strip's width
+   as inline padding on the strip's side (paddingInlineStart or End), so no text is hidden under the strip: app.css
+   gives a markdown view's .view-content padding: 0, which an inline style
+   overrides, and box-sizing is border-box everywhere. The strip is not
+   inside the content on purpose: the zoom button sets CSS zoom on every
+   child of the content (ZoomButton.applyCssZoom), which would scale the
+   strip past its reserved width.
+
+   Which part is in view:
+   - Editing (Source and Live Preview): exact, from CodeMirror 6. The
+     editor's EditorView is view.editor.cm (1.15.1 app.js: the Editor's
+     init sets this.cm = t.cm). The document's visible height range starts
+     at scrollDOM.scrollTop minus contentDOM.offsetTop and is scrollDOM's
+     clientHeight tall; lineBlockAtHeight turns a height into a line block
+     (a folded block spans several lines). Obsidian's own source-mode
+     getScroll() measures the same way (app.js).
+   - Reading view: approximate. The scroll container is the renderer's
+     previewEl (.markdown-preview-view; the renderer sets
+     previewEl.scrollTop, app.js), and the frame is its scroll fraction
+     times the number of source lines. A tall figure or formula is one
+     source line but a large part of the screen, so the frame drifts there.
+   Both are internal fields, checked before use: if an update renames them,
+   that mode shows no frame and nothing breaks.
+
+   When it updates:
+   - text: the workspace "editor-change" event (app.js fires it when the
+     editor's document changed) and the vault "modify" event read the text
+     again once it has been still for MINIMAP_TEXT_DELAY_MS, so the lines
+     are parsed once per change, never per keystroke or per frame;
+   - another note in the tab, tabs opened, closed or moved, a popout
+     opened or closed: "file-open", "layout-change", "active-leaf-change",
+     "window-open", "window-close";
+   - mode switch: MarkdownView.setMode ends by setting data-mode on the
+     view's container (app.js), which a MutationObserver sees;
+   - size: a ResizeObserver on the content and on the strip, which also
+     catches a tab measured at 0 px while its popout was still being laid
+     out;
+   - theme: "css-change", which app.js fires when the theme, a snippet or
+     dark/light mode changes; the colours are read again then;
+   - scroll: the scroll events of the editor and of the Reading view.
+   Each of these only marks its tab as changed; one requestAnimationFrame
+   then moves the frame, and paints the canvas again only when the lines,
+   the size or the strip's own scroll changed. Frames, observers, colours
+   and pixel ratio come from the tab's own window, so a note in a popout
+   works too (windowOf, WindowFrames).
+
+   Header button: view.addAction (app.js: it puts a
+   button.clickable-icon.view-action first among the header's actions) with
+   lucide-layout-list, the icon of the PDF toolbar's sidebar toggle
+   (app.js). While the strip shows, the button has is-active, the class the
+   PDF toggle gets, which app.css colours with --icon-color-active. Hiding
+   is per tab and lasts while Obsidian runs (not saved); a new tab starts
+   with the strip shown. */
+
+const MARKDOWN_VIEW_TYPE = "markdown"; // MarkdownView's view type (1.15.1 app.js: var Zs="markdown")
+const MINIMAP_CLASS = "interface-tweaks-minimap"; // the strip, styled by CSS_NOTE_MINIMAP
+const MINIMAP_FRAME_CLASS = "interface-tweaks-minimap-frame";
+const MINIMAP_ICON = "lucide-layout-list"; // the PDF toolbar's sidebar toggle icon (1.15.1 app.js)
+const MINIMAP_BUTTON_TITLE = "Show or hide the minimap";
+const MINIMAP_ACTIVE_CLASS = "is-active"; // app.css: .clickable-icon.is-active gets the active icon colour
+const MINIMAP_MODE_ATTRIBUTE = "data-mode"; // set by MarkdownView.setMode (see above)
+const MINIMAP_ROW_PX = 3; // height of one row of the strip (CSS px)
+const MINIMAP_BAR_PX = 2; // height of a text bar in its row; the rest is the gap to the next row
+const MINIMAP_WRAP_CHARS = 90; // characters per row; a longer line wraps onto more rows
+const MINIMAP_MAX_INDENT = 45; // indent cap in characters, so a deeply indented line keeps room for its text
+const MINIMAP_TAB_CHARS = 4; // a tab in the indent counts as this many characters
+const MINIMAP_PAD_PX = 4; // free space left and right of the bars
+const MINIMAP_EDGE_PX = 2; // the accent edge left of quote and callout lines
+const MINIMAP_FRAME_MIN_PX = 6; // the frame never gets thinner, so it stays visible and easy to grab
+const MINIMAP_TEXT_DELAY_MS = 300; // typing: the lines are read again once the text has been still this long
+// Reads of a tab that still returns "" for a non-empty file, one per MINIMAP_TEXT_DELAY_MS (about 6 s in all)
+const MINIMAP_EMPTY_READ_RETRIES = 20;
+const MINIMAP_HEADING = /^#{1,6}\s/;
+const MINIMAP_QUOTE = /^\s*>/; // a quote or a callout line (a callout is a quote that starts with [!type])
+const MINIMAP_FRONTMATTER_FENCE = /^---\s*$/; // first and last line of the frontmatter
+
+/* How each kind of line is drawn: the theme variable of its colour, its
+   opacity and its bar height. Plain text is fainter, so headings, code and
+   callouts stand out; a heading's bar fills its whole row, like bold text.
+   These opacities are the look at 100% of the text opacity slider, which
+   scales them all (2026-12-01: default 30%, a subtler strip). */
+const MINIMAP_LINE_LOOK = {
+  text: { color: "--text-normal", alpha: 0.45, bar: MINIMAP_BAR_PX },
+  heading: { color: "--text-accent", alpha: 1, bar: MINIMAP_ROW_PX },
+  code: { color: "--code-normal", alpha: 0.45, bar: MINIMAP_BAR_PX },
+  quote: { color: "--blockquote-border-color", alpha: 0.7, bar: MINIMAP_BAR_PX },
+  frontmatter: { color: "--text-faint", alpha: 0.6, bar: MINIMAP_BAR_PX },
+};
+const MINIMAP_CODE_BAND = "--code-background"; // behind every line of a code block
+const MINIMAP_EDGE_COLOR = "--blockquote-border-color"; // left edge of quote and callout lines
+// Every theme variable the drawing reads (once per theme change; all checked in 1.15.1 app.css)
+const MINIMAP_COLOR_VARIABLES = [
+  ...new Set([...Object.values(MINIMAP_LINE_LOOK).map((look) => look.color), MINIMAP_CODE_BAND, MINIMAP_EDGE_COLOR]),
+];
+
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+/* The kind of every source line: a key of MINIMAP_LINE_LOOK, or "blank".
+   Fences toggle code blocks (CODE_FENCE, as in scanExercises); a --- on the
+   first line opens the frontmatter, the next --- closes it. */
+function minimapKinds(sources) {
+  let inCode = false;
+  let inFrontmatter = false;
+  return sources.map((source, index) => {
+    if (index === 0 && MINIMAP_FRONTMATTER_FENCE.test(source)) {
+      inFrontmatter = true;
+      return "frontmatter";
+    }
+    if (inFrontmatter) {
+      if (MINIMAP_FRONTMATTER_FENCE.test(source)) inFrontmatter = false;
+      return "frontmatter";
+    }
+    if (CODE_FENCE.test(source)) {
+      inCode = !inCode;
+      return "code";
+    }
+    if (inCode) return "code";
+    if (source.trim() === "") return "blank";
+    if (MINIMAP_HEADING.test(source)) return "heading";
+    if (MINIMAP_QUOTE.test(source)) return "quote";
+    return "text";
+  });
+}
+
+/* Read a note's text into the minimap's lines, once per text change.
+   lines[i]: kind, indent and length in characters, and rows (how many strip
+   rows line i fills). rowStart[i]: the row where line i starts;
+   rowStart[lines.length] is the total number of rows. */
+function parseMinimap(text) {
+  const sources = text.split("\n");
+  const kinds = minimapKinds(sources);
+  const rowStart = [0];
+  const lines = sources.map((source, index) => {
+    const leading = source.match(/^[ \t]*/)[0];
+    const indent = Math.min(leading.replace(/\t/g, " ".repeat(MINIMAP_TAB_CHARS)).length, MINIMAP_MAX_INDENT);
+    const length = source.trim().length;
+    const rows = Math.max(1, Math.ceil(length / (MINIMAP_WRAP_CHARS - indent)));
+    rowStart.push(rowStart[index] + rows);
+    return { kind: kinds[index], indent, length, rows };
+  });
+  return { lines, rowStart };
+}
+
+/* A position in the note as a fractional source line (12.5 = halfway
+   through the 13th line, 0-based 12) -> a fractional row of the strip */
+function rowAtLine(rowStart, linePos) {
+  const lineCount = rowStart.length - 1;
+  const clamped = clamp(linePos, 0, lineCount);
+  const index = Math.min(Math.floor(clamped), lineCount - 1);
+  return rowStart[index] + (clamped - index) * (rowStart[index + 1] - rowStart[index]);
+}
+
+// The inverse: a fractional row -> a fractional source line (binary search over rowStart)
+function lineAtRow(rowStart, row) {
+  const lineCount = rowStart.length - 1;
+  const clamped = clamp(row, 0, rowStart[lineCount]);
+  let low = 0;
+  let high = lineCount - 1;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (rowStart[middle] <= clamped) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return low + (clamped - rowStart[low]) / (rowStart[low + 1] - rowStart[low]);
+}
+
+const minimapTotalPx = (rowStart) => rowStart[rowStart.length - 1] * MINIMAP_ROW_PX;
+
+/* Where the strip shows the note, for the visible part from line viewTop
+   to line viewBottom (fractional): offset = how far the strip's content is
+   scrolled up, top and height = the frame on the strip, all in CSS px.
+   The strip scrolls by the same fraction as the frame travels, so the
+   frame's top on the strip is fraction * (min(strip, content) - frame). */
+function minimapGeometry(rowStart, viewTop, viewBottom, stripHeight) {
+  const totalPx = minimapTotalPx(rowStart);
+  const contentTop = rowAtLine(rowStart, viewTop) * MINIMAP_ROW_PX;
+  const contentBottom = rowAtLine(rowStart, viewBottom) * MINIMAP_ROW_PX;
+  const height = Math.max(contentBottom - contentTop, MINIMAP_FRAME_MIN_PX);
+  const overflow = Math.max(totalPx - stripHeight, 0);
+  const travel = totalPx - height;
+  // Whole px, so a scroll by a fraction of a px does not repaint the canvas
+  const offset = travel > 0 ? Math.round(clamp(contentTop / travel, 0, 1) * overflow) : 0;
+  return { offset, top: contentTop - offset, height };
+}
+
+// The fractional source line under point y of the strip (CSS px from its top)
+const lineAtStripY = (rowStart, offset, y) => lineAtRow(rowStart, (y + offset) / MINIMAP_ROW_PX);
+
+/* Dragging: the line the frame's top must show for the frame to sit at
+   frameTop on the strip; the inverse of minimapGeometry. */
+function lineForFrameTop(rowStart, frameTop, frameHeight, stripHeight) {
+  const totalPx = minimapTotalPx(rowStart);
+  const travel = totalPx - frameHeight;
+  const stripTravel = Math.min(stripHeight, totalPx) - frameHeight;
+  if (travel <= 0 || stripTravel <= 0) return 0;
+  const fraction = clamp(frameTop / stripTravel, 0, 1);
+  return lineAtRow(rowStart, (fraction * travel) / MINIMAP_ROW_PX);
+}
+
+// The CodeMirror fields the minimap reads (see above); missing after an update: no frame while editing
+function isUsableEditor(cm) {
+  return (
+    !!cm &&
+    !!cm.scrollDOM &&
+    !!cm.contentDOM &&
+    !!cm.state?.doc &&
+    typeof cm.lineBlockAtHeight === "function" &&
+    typeof cm.lineBlockAt === "function"
+  );
+}
+
+// A height in the editor's document (px from its first line) -> a fractional source line
+function editorLineAtHeight(cm, height) {
+  const block = cm.lineBlockAtHeight(Math.max(height, 0));
+  const doc = cm.state.doc;
+  const first = doc.lineAt(block.from).number - 1;
+  const last = doc.lineAt(block.to).number - 1;
+  const fraction = block.height > 0 ? clamp((height - block.top) / block.height, 0, 1) : 0;
+  return first + fraction * (last - first + 1);
+}
+
+// The inverse: a fractional source line -> its height in the editor's document
+function editorHeightAtLine(cm, linePos) {
+  const doc = cm.state.doc;
+  const clamped = clamp(linePos, 0, doc.lines);
+  const index = Math.min(Math.floor(clamped), doc.lines - 1);
+  const block = cm.lineBlockAt(doc.line(index + 1).from);
+  const first = doc.lineAt(block.from).number - 1;
+  const last = doc.lineAt(block.to).number - 1;
+  return block.top + ((clamped - first) / (last - first + 1)) * block.height;
+}
+
+// Editing mode: the visible part as fractional source lines (exact, see above)
+function editorViewport(cm) {
+  const docTop = cm.contentDOM.offsetTop;
+  const scrollTop = cm.scrollDOM.scrollTop;
+  return {
+    top: editorLineAtHeight(cm, scrollTop - docTop),
+    bottom: editorLineAtHeight(cm, scrollTop + cm.scrollDOM.clientHeight - docTop),
+  };
+}
+
+// Reading view: the visible part as fractional source lines, by scroll fraction (approximate, see above)
+function previewViewport(previewEl, lineCount) {
+  const { scrollTop, scrollHeight, clientHeight } = previewEl;
+  if (!scrollHeight) return null;
+  return {
+    top: (scrollTop / scrollHeight) * lineCount,
+    bottom: (Math.min(scrollTop + clientHeight, scrollHeight) / scrollHeight) * lineCount,
+  };
+}
+
+/* Draw one source line on the strip, its first row at y = top (CSS px):
+   the band of a code line, the edge of a quote line, then one bar per row,
+   as long as the characters in that row. opacity (0 to 1, the text
+   opacity slider) scales every alpha of MINIMAP_LINE_LOOK, the band and
+   the edge alike. */
+function paintMinimapLine(context, line, top, width, charPx, colors, opacity) {
+  const height = line.rows * MINIMAP_ROW_PX;
+  context.globalAlpha = opacity;
+  if (line.kind === "code") {
+    context.fillStyle = colors[MINIMAP_CODE_BAND];
+    context.fillRect(0, top, width, height);
+  }
+  if (line.kind === "quote") {
+    context.fillStyle = colors[MINIMAP_EDGE_COLOR];
+    context.fillRect(0, top, MINIMAP_EDGE_PX, height);
+  }
+
+  const look = MINIMAP_LINE_LOOK[line.kind];
+  if (look && line.length > 0) {
+    context.globalAlpha = look.alpha * opacity;
+    context.fillStyle = colors[look.color];
+    const left = MINIMAP_PAD_PX + line.indent * charPx;
+    const charsPerRow = MINIMAP_WRAP_CHARS - line.indent;
+    for (let row = 0; row < line.rows; row++) {
+      const chars = Math.min(line.length - row * charsPerRow, charsPerRow);
+      context.fillRect(left, top + row * MINIMAP_ROW_PX, chars * charPx, look.bar);
+    }
+  }
+  context.globalAlpha = 1;
+}
+
+class NoteMinimaps {
+  constructor(plugin) {
+    this.app = plugin.app;
+    this.plugin = plugin;
+    this.enabled = false; // the settings toggle, set by setEnabled()
+    // view -> its strip, button, listeners and parsed lines (see follow()): the note tabs being followed
+    this.followed = new Map();
+    this.hiddenViews = new WeakSet(); // tabs whose strip the header button hid; forgotten with the tab
+    // Tabs to draw on the next frame of their window; the flag: repaint the canvas too, not only the frame
+    this.frames = new WindowFrames((view, repaint) => this.draw(view, repaint));
+    this.textChangedViews = new Set(); // tabs whose text is read again when the timer fires
+    this.textTimer = null; // the pending text read, or null
+    this.colors = new WeakMap(); // window -> theme variable -> colour; weak, so a closed popout is not kept
+
+    const workspace = this.app.workspace;
+    const onWorkspaceChange = () => this.refresh();
+    plugin.registerEvent(workspace.on("layout-change", onWorkspaceChange));
+    plugin.registerEvent(workspace.on("active-leaf-change", onWorkspaceChange));
+    // A popout opened or closed: follow its note tabs, or drop them (see windowOf)
+    plugin.registerEvent(workspace.on("window-open", onWorkspaceChange));
+    plugin.registerEvent(workspace.on("window-close", onWorkspaceChange));
+    plugin.registerEvent(
+      workspace.on("file-open", (file) => {
+        this.refresh();
+        // The view may load the new file's text a moment after the event: read the tabs showing it again shortly
+        for (const view of this.followed.keys()) {
+          if (view.file === file) this.queueText(view);
+        }
+      })
+    );
+    plugin.registerEvent(
+      workspace.on("editor-change", (editor, info) => {
+        for (const view of this.followed.keys()) {
+          if (view === info || view.editor === editor) this.queueText(view);
+        }
+      })
+    );
+    plugin.registerEvent(
+      this.app.vault.on("modify", (file) => {
+        for (const view of this.followed.keys()) {
+          if (view.file === file) this.queueText(view);
+        }
+      })
+    );
+    plugin.registerEvent(
+      workspace.on("css-change", () => {
+        this.colors = new WeakMap();
+        for (const view of this.followed.keys()) this.markChanged(view, true);
+      })
+    );
+  }
+
+  /* The settings toggle. On: follow every note tab and apply the width (the
+     slider may have changed). Off: remove every strip, button, listener,
+     observer, pending frame and timer, and give back the reserved width. */
+  setEnabled(enabled) {
+    this.enabled = enabled;
+    if (!enabled) {
+      for (const view of [...this.followed.keys()]) this.unfollow(view);
+      this.frames.cancelAll();
+      if (this.textTimer !== null) window.clearTimeout(this.textTimer);
+      this.textTimer = null;
+      this.colors = new WeakMap();
+      return;
+    }
+    this.refresh();
+    for (const state of this.followed.values()) this.applyVisibility(state);
+  }
+
+  // Follow the note tabs open now, drop the ones that closed, read the text of a tab showing another note
+  refresh() {
+    if (!this.enabled) return;
+    const views = this.app.workspace
+      .getLeavesOfType(MARKDOWN_VIEW_TYPE)
+      .map((leaf) => leaf.view)
+      // A tab not shown yet holds a placeholder view until it is opened (then layout-change runs this again)
+      .filter((view) => view instanceof MarkdownView);
+
+    for (const view of [...this.followed.keys()]) {
+      if (!views.includes(view)) this.unfollow(view);
+    }
+    for (const view of views) {
+      const state = this.followed.get(view);
+      if (!state) {
+        this.follow(view);
+      } else if (
+        state.cm !== this.editorOf(view) ||
+        state.previewEl !== this.previewElOf(view) ||
+        state.win !== windowOf(view.containerEl)
+      ) {
+        // The editor or the Reading view was replaced, or the tab moved to another window: start over
+        this.unfollow(view);
+        this.follow(view);
+      } else if (state.path !== (view.file?.path ?? null)) {
+        this.readText(state);
+      }
+    }
+  }
+
+  // The tab's CodeMirror EditorView, or null (see above)
+  editorOf(view) {
+    const cm = view.editor?.cm;
+    return isUsableEditor(cm) ? cm : null;
+  }
+
+  // The Reading view's scroll container, or null (see above)
+  previewElOf(view) {
+    return view.previewMode?.renderer?.previewEl ?? null;
+  }
+
+  // Add a tab's strip, header button, listeners and observers
+  follow(view) {
+    const cm = this.editorOf(view);
+    const previewEl = this.previewElOf(view);
+    const win = windowOf(view.containerEl); // the main window or a popout: its frames, observers and style
+    const stripEl = view.containerEl.createDiv({ cls: MINIMAP_CLASS });
+    const state = {
+      view,
+      win,
+      cm,
+      previewEl,
+      stripEl,
+      canvasEl: stripEl.createEl("canvas"),
+      frameEl: stripEl.createDiv({ cls: MINIMAP_FRAME_CLASS }),
+      buttonEl: view.addAction(MINIMAP_ICON, MINIMAP_BUTTON_TITLE, () => this.toggleView(view)),
+      // One abort() removes every DOM listener below (MDN: addEventListener, option signal)
+      abort: new AbortController(),
+      resizeObserver: new win.ResizeObserver(() => this.markChanged(view, true)),
+      modeObserver: new win.MutationObserver(() => this.markChanged(view, false)),
+      // The content's inline paddings to give back; the strip's side gets its width
+      padding: { start: view.contentEl.style.paddingInlineStart, end: view.contentEl.style.paddingInlineEnd },
+      path: null, // the note whose lines are parsed
+      parsed: null, // parseMinimap() of its text
+      emptyReads: 0, // reads in a row that found "" in a non-empty file (see readText)
+      text: null, // the text parsed last, so an unchanged read is skipped (see readText)
+      geometry: null, // the strip's offset and frame as last drawn; null without a frame
+      paintedOffset: null, // the offset the canvas was last painted at
+      drag: null, // { grab }: px between the pointer and the frame's top while dragging
+    };
+
+    const signal = state.abort.signal;
+    const onScroll = () => this.markChanged(view, false);
+    if (cm) cm.scrollDOM.addEventListener("scroll", onScroll, { signal, passive: true });
+    if (previewEl) previewEl.addEventListener("scroll", onScroll, { signal, passive: true });
+    stripEl.addEventListener("pointerdown", (event) => this.onPointerDown(state, event), { signal });
+    stripEl.addEventListener("pointermove", (event) => this.onPointerMove(state, event), { signal });
+    for (const type of ["pointerup", "pointercancel"]) {
+      stripEl.addEventListener(type, () => (state.drag = null), { signal });
+    }
+    /* A tab laid out after it is followed (a popout being created) is first
+       measured at 0 px and not drawn; the observer fires again once the
+       content gets its height, or the strip its width from the CSS. */
+    state.resizeObserver.observe(view.contentEl);
+    state.resizeObserver.observe(stripEl);
+    state.modeObserver.observe(view.containerEl, { attributes: true, attributeFilter: [MINIMAP_MODE_ATTRIBUTE] });
+
+    this.followed.set(view, state);
+    this.readText(state);
+    this.applyVisibility(state);
+  }
+
+  // Remove everything follow() added and give back the content's padding
+  unfollow(view) {
+    const state = this.followed.get(view);
+    state.abort.abort();
+    state.resizeObserver.disconnect();
+    state.modeObserver.disconnect();
+    state.stripEl.remove();
+    state.buttonEl.remove();
+    view.contentEl.style.paddingInlineStart = state.padding.start;
+    view.contentEl.style.paddingInlineEnd = state.padding.end;
+    this.followed.delete(view);
+    this.frames.forget(view);
+    this.textChangedViews.delete(view);
+  }
+
+  // The header button: show or hide this tab's strip
+  toggleView(view) {
+    if (this.hiddenViews.has(view)) {
+      this.hiddenViews.delete(view);
+    } else {
+      this.hiddenViews.add(view);
+    }
+    const state = this.followed.get(view);
+    if (state) this.applyVisibility(state);
+  }
+
+  // Show the strip and reserve its width, or hide it and give the width back; the button follows
+  applyVisibility(state) {
+    const hidden = this.hiddenViews.has(state.view);
+    state.stripEl.style.display = hidden ? "none" : "";
+    // The strip's side gets its width, the other side its own padding back (the Side setting may have changed)
+    const stripSide = this.plugin.settings.minimapSide === "right" ? "end" : "start";
+    for (const side of ["start", "end"]) {
+      const reserved = !hidden && side === stripSide;
+      const property = side === "start" ? "paddingInlineStart" : "paddingInlineEnd";
+      state.view.contentEl.style[property] = reserved ? `${this.plugin.settings.minimapWidth}px` : state.padding[side];
+    }
+    state.buttonEl.classList.toggle(MINIMAP_ACTIVE_CLASS, !hidden);
+    state.drag = null;
+    if (!hidden) this.markChanged(state.view, true);
+  }
+
+  /* Parse the tab's text now (getViewData: the editor's text, or the
+     Reading view's). 2026-12-01: a tab in a popout being created is
+     followed before its note is loaded, so getViewData() returns "" and the
+     strip stayed blank (1 line parsed, 131 in the same note in the main
+     window). An empty read of a file that is not empty on disk is therefore
+     read again shortly, up to MINIMAP_EMPTY_READ_RETRIES times. */
+  readText(state) {
+    const path = state.view.file?.path ?? null;
+    const text = state.view.getViewData();
+    // Typing reads the same text twice (editor-change, then the autosave's modify): parse it once
+    if (text !== "" && text === state.text && path === state.path) {
+      state.emptyReads = 0;
+      return;
+    }
+    state.path = path;
+    state.text = text;
+    state.parsed = parseMinimap(text);
+    const fileHasText = (state.view.file?.stat?.size ?? 0) > 0;
+    if (text === "" && fileHasText && state.emptyReads < MINIMAP_EMPTY_READ_RETRIES) {
+      state.emptyReads++;
+      this.queueText(state.view);
+    } else {
+      state.emptyReads = 0;
+    }
+    this.markChanged(state.view, true);
+  }
+
+  // Read the tab's text again once it has been still for MINIMAP_TEXT_DELAY_MS (one timer for all tabs)
+  queueText(view) {
+    if (!this.followed.has(view)) return;
+    this.textChangedViews.add(view);
+    if (this.textTimer !== null) window.clearTimeout(this.textTimer);
+    this.textTimer = window.setTimeout(() => {
+      this.textTimer = null;
+      for (const changedView of this.textChangedViews) {
+        const state = this.followed.get(changedView);
+        if (state) this.readText(state);
+      }
+      this.textChangedViews.clear();
+    }, MINIMAP_TEXT_DELAY_MS);
+  }
+
+  // Ask for the tab's strip to be drawn on the next frame of its window; repaint: the canvas too, not only the frame
+  markChanged(view, repaint) {
+    const state = this.followed.get(view);
+    if (state) this.frames.request(state.win, view, repaint);
+  }
+
+  // "source", "preview", or null when that mode's internal fields are missing
+  modeOf(state) {
+    const mode = state.view.getMode();
+    if (mode === "source" && state.cm) return "source";
+    if (mode === "preview" && state.previewEl) return "preview";
+    return null;
+  }
+
+  // The visible part of the note as fractional source lines, or null
+  viewportOf(state) {
+    const mode = this.modeOf(state);
+    if (mode === "source") return editorViewport(state.cm);
+    if (mode === "preview") return previewViewport(state.previewEl, state.parsed.lines.length);
+    return null;
+  }
+
+  /* Place the strip over the content's height, move the frame, and paint
+     the canvas when asked or when the size or the strip's scroll changed */
+  draw(view, repaint) {
+    const state = this.followed.get(view);
+    if (!state || !state.parsed || this.hiddenViews.has(view)) return;
+    const { stripEl, frameEl } = state;
+    const contentEl = view.contentEl;
+    stripEl.style.top = `${contentEl.offsetTop}px`;
+    stripEl.style.height = `${contentEl.offsetHeight}px`;
+    const width = stripEl.clientWidth;
+    const height = contentEl.offsetHeight;
+    if (!width || !height) return; // a tab in the background has no size
+
+    const viewport = this.viewportOf(state);
+    const geometry = minimapGeometry(state.parsed.rowStart, viewport?.top ?? 0, viewport?.bottom ?? 0, height);
+    state.geometry = viewport ? geometry : null;
+    frameEl.style.display = viewport ? "" : "none";
+    frameEl.style.top = `${geometry.top}px`;
+    frameEl.style.height = `${geometry.height}px`;
+
+    if (repaint || geometry.offset !== state.paintedOffset || this.canvasSizeChanged(state, width, height)) {
+      this.paint(state, width, height, geometry.offset);
+    }
+  }
+
+  // The canvas is sized in device pixels, so it is sharp on a HiDPI screen (MDN: Window.devicePixelRatio)
+  pixelRatio(state) {
+    return state.win.devicePixelRatio || 1;
+  }
+
+  canvasSizeChanged(state, width, height) {
+    const ratio = this.pixelRatio(state);
+    return state.canvasEl.width !== Math.round(width * ratio) || state.canvasEl.height !== Math.round(height * ratio);
+  }
+
+  // Paint the lines that fall on the strip, its content scrolled up by offset px
+  paint(state, width, height, offset) {
+    const { canvasEl } = state;
+    const ratio = this.pixelRatio(state);
+    // Setting a size clears the canvas and its transform, so only when it changed
+    if (canvasEl.width !== Math.round(width * ratio)) canvasEl.width = Math.round(width * ratio);
+    if (canvasEl.height !== Math.round(height * ratio)) canvasEl.height = Math.round(height * ratio);
+    const context = canvasEl.getContext("2d");
+    if (!context) return;
+    context.setTransform(ratio, 0, 0, ratio, 0, 0); // draw in CSS px
+    context.clearRect(0, 0, width, height);
+
+    const colors = this.themeColors(state);
+    const opacity = this.plugin.settings.minimapTextOpacity / 100;
+    const charPx = (width - 2 * MINIMAP_PAD_PX) / MINIMAP_WRAP_CHARS;
+    const { lines, rowStart } = state.parsed;
+    const bottomRow = (offset + height) / MINIMAP_ROW_PX;
+    // Only the lines on the strip: from the one at its top edge to the last one starting above its bottom
+    const firstLine = Math.floor(lineAtRow(rowStart, offset / MINIMAP_ROW_PX));
+    for (let index = firstLine; index < lines.length && rowStart[index] < bottomRow; index++) {
+      paintMinimapLine(context, lines[index], rowStart[index] * MINIMAP_ROW_PX - offset, width, charPx, colors, opacity);
+    }
+    state.paintedOffset = offset;
+  }
+
+  /* The theme's colours in the tab's window, read once per theme change
+     (MDN: getComputedStyle(el).getPropertyValue("--name")). A popout gets
+     its styles copied in as it opens (app.js), so a read with a variable
+     still empty is not kept: the next paint reads again. */
+  themeColors(state) {
+    const cached = this.colors.get(state.win);
+    if (cached) return cached;
+    const style = state.win.getComputedStyle(state.stripEl);
+    const colors = Object.fromEntries(MINIMAP_COLOR_VARIABLES.map((name) => [name, style.getPropertyValue(name).trim()]));
+    if (Object.values(colors).every((value) => value !== "")) this.colors.set(state.win, colors);
+    return colors;
+  }
+
+  // Scroll the note so a fractional source line is at the top of the tab, or in its middle
+  scrollToLine(state, linePos, centre) {
+    const mode = this.modeOf(state);
+    if (mode === "source") {
+      const scrollEl = state.cm.scrollDOM;
+      const top = state.cm.contentDOM.offsetTop + editorHeightAtLine(state.cm, linePos);
+      scrollEl.scrollTop = top - (centre ? scrollEl.clientHeight / 2 : 0);
+    } else if (mode === "preview") {
+      const scrollEl = state.previewEl;
+      const top = (linePos / state.parsed.lines.length) * scrollEl.scrollHeight;
+      scrollEl.scrollTop = top - (centre ? scrollEl.clientHeight / 2 : 0);
+    }
+  }
+
+  // The pointer's height on the strip, in CSS px from its top
+  stripY(state, event) {
+    return event.clientY - state.stripEl.getBoundingClientRect().top;
+  }
+
+  /* Press on the frame: start dragging it from where it was grabbed. Press
+     elsewhere: jump there (the line in the middle of the tab) and keep
+     dragging from the frame's middle. */
+  onPointerDown(state, event) {
+    if (event.button !== 0 || !state.geometry) return;
+    event.preventDefault(); // no text selection, no focus taken from the editor
+    const y = this.stripY(state, event);
+    const { offset, top, height } = state.geometry;
+    if (y >= top && y <= top + height) {
+      state.drag = { grab: y - top };
+    } else {
+      this.scrollToLine(state, lineAtStripY(state.parsed.rowStart, offset, y), true);
+      state.drag = { grab: height / 2 };
+    }
+    // Moves outside the strip keep coming here until the button is released (MDN: setPointerCapture)
+    state.stripEl.setPointerCapture(event.pointerId);
+  }
+
+  // While dragging: put the frame's top under the pointer, minus the grab, and scroll the note to match
+  onPointerMove(state, event) {
+    if (!state.drag || !state.geometry) return;
+    const frameTop = this.stripY(state, event) - state.drag.grab;
+    const line = lineForFrameTop(state.parsed.rowStart, frameTop, state.geometry.height, state.stripEl.clientHeight);
+    this.scrollToLine(state, line, false);
   }
 }
