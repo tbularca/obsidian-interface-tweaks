@@ -28,11 +28,21 @@
    renames it, the tweak does nothing (the jumps come back, nothing breaks).
 
    Font size button (2026-11-11): a status bar button that opens a slider
-   for Obsidian's own font size; details above class FontSizeButton.
+   and up/down arrows for Obsidian's own font size; details above class
+   FontSizeButton.
 
-   Zoom button (2026-11-13): a status bar button, shown only while the
-   active tab is a file that is not a note (PDF, image, docx, epub...), that
-   opens a zoom slider for that tab; details above class ZoomButton.
+   Zoom button (2026-11-13): a status bar button, shown while the active tab
+   is a note or another file (PDF, image, docx, epub...; not a canvas), that
+   opens up/down arrows and a zoom slider for that tab; details above class
+   ZoomButton.
+
+   Git menu (2026-12-01): a click on the Git plugin's branch name in the
+   status bar opens a menu of its main commands; details above class GitMenu.
+
+   Requirements (2026-12-01): a tweak that needs a plugin or a file lists it
+   in `requires`; the settings tab marks each with a check or an x and
+   grays the tweak out while one is missing (above GROUPS and
+   InterfaceTweaksTab.markRequirements).
 
    MOC notes left-aligned: notes tagged moc get the class moc-note on their
    view. Frontmatter tags give no CSS class on their own; the tag is read from
@@ -441,7 +451,7 @@ const CSS_FONT_SIZE_PANEL = () => `
 .interface-tweaks-font-panel {
   position: fixed;
   z-index: var(--layer-popover);
-  width: 220px;
+  width: 250px;
   padding: 10px 12px;
   background-color: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
@@ -461,6 +471,31 @@ const CSS_FONT_SIZE_PANEL = () => `
   width: 100%;
   margin: 8px 0 4px;
 }
+
+/* Up/down arrows (2026-12-01): a column on the left of the panel,
+   the title, reset and slider to their right */
+.interface-tweaks-font-panel .interface-tweaks-font-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.interface-tweaks-font-panel .interface-tweaks-font-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.interface-tweaks-font-panel .interface-tweaks-font-steps button {
+  height: auto;
+  padding: 2px 6px;
+}
+
+/* min-width 0 lets the slider shrink to the space left by the arrows */
+.interface-tweaks-font-panel .interface-tweaks-font-main {
+  flex: 1;
+  min-width: 0;
+}
 `;
 
 /* Zoom button (2026-11-13): the same look as the font size button and panel,
@@ -471,6 +506,29 @@ const CSS_ZOOM_PANEL = () =>
 /* Room between the slider and the preset buttons (2026-11-13: they touched) */
 .interface-tweaks-zoom-panel .interface-tweaks-zoom-row {
   margin-top: 12px;
+}
+`;
+
+/* Git menu (2026-12-01): the panel has the font size panel's look under its
+   own class names (class GitMenu, end of file), its actions one per line. */
+const CSS_GIT_MENU = () =>
+  CSS_FONT_SIZE_PANEL().replaceAll("interface-tweaks-font", "interface-tweaks-git") +
+  `
+.interface-tweaks-git-panel .interface-tweaks-git-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.interface-tweaks-git-panel .interface-tweaks-git-actions button {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.interface-tweaks-git-panel .interface-tweaks-git-actions svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
 }
 `;
 
@@ -629,6 +687,53 @@ const CSS_KANBAN_COMPACT_HEADER = () => `
 }
 `;
 
+/* Requirements (2026-12-01): a tweak that needs something outside
+   this plugin lists it in `requires`. The settings tab ends the tweak's
+   title with them in brackets, each followed by a green check when present
+   or a red x when not (InterfaceTweaksTab.markRequirements). A missing one
+   grays the row out and locks its toggle. A requirement with `part` covers
+   only that part of the tweak (e.g. docx files in the zoom button): it gets
+   its mark but never locks the row. Each has the text shown in the title
+   and isMet(app), checked each time the settings tab is drawn. */
+
+// A community plugin, enabled. id = its manifest id (its folder), name = its manifest name
+const communityPlugin = (id, name) => ({
+  id,
+  text: `the ${name} plugin`,
+  isMet: (app) => app.plugins.enabledPlugins.has(id),
+});
+
+/* A core plugin, on. id = its key in .obsidian/core-plugins.json.
+   app.internalPlugins.getEnabledPluginById returns the plugin only while it
+   is on (internal, Obsidian 1.15.1 app.js). */
+const corePlugin = (id, name) => ({
+  id,
+  text: `the core ${name} plugin`,
+  isMet: (app) => !!app.internalPlugins.getEnabledPluginById(id),
+});
+
+// A file in the vault, path from the vault root
+const vaultFile = (path) => ({
+  text: path,
+  isMet: (app) => app.vault.getAbstractFileByPath(path) instanceof TFile,
+});
+
+const BOARD_PATH = "sire/tickets/ticket-queue.md"; // written by .verificare/tickets.py (its BOARD_FILE)
+
+const KANBAN_PLUGIN = communityPlugin("obsidian-kanban", "Kanban");
+const EDITING_TOOLBAR_PLUGIN = communityPlugin("editing-toolbar", "Editing Toolbar");
+const GIT_PLUGIN = communityPlugin("obsidian-git", "Git");
+const DOCX_PART = { ...communityPlugin("docxer", "Docxer"), part: "docx" };
+const EPUB_PART = { ...communityPlugin("obsidian-epub-plugin", "ePub Reader"), part: "epub" };
+const BACKLINKS_CORE = corePlugin("backlink", "Backlinks");
+const PROPERTIES_CORE = corePlugin("properties", "Properties");
+const OUTGOING_LINKS_CORE = corePlugin("outgoing-link", "Outgoing links");
+const SYNC_CORE = corePlugin("sync", "Sync");
+const TICKET_BOARD_FILE = vaultFile(BOARD_PATH);
+
+const MET_MARK = "✓"; // check mark
+const MISSING_MARK = "✗"; // ballot x
+
 const GROUPS = [
   {
     name: "Reading view",
@@ -747,18 +852,21 @@ const GROUPS = [
         key: "hideBacklinksTab",
         name: "Hide backlinks tab",
         desc: "The backlinks tab icon. Its view comes back on every start, so closing the tab does not last.",
+        requires: [BACKLINKS_CORE],
         css: hide('.workspace-tab-header[data-type="backlink"]'),
       },
       {
         key: "hidePropertiesTab",
         name: "Hide properties tabs",
         desc: "The all properties and file properties tab icons.",
+        requires: [PROPERTIES_CORE],
         css: hide('.workspace-tab-header[data-type="all-properties"], .workspace-tab-header[data-type="file-properties"]'),
       },
       {
         key: "hideOutgoingTab",
         name: "Hide outgoing links tab",
         desc: "The outgoing links tab icon.",
+        requires: [OUTGOING_LINKS_CORE],
         default: false,
         css: hide('.workspace-tab-header[data-type="outgoing-link"]'),
       },
@@ -771,37 +879,49 @@ const GROUPS = [
         key: "hideBacklinks",
         name: "Hide backlinks count",
         desc: "The number of backlinks.",
+        requires: [BACKLINKS_CORE],
         css: hide(".status-bar-item.plugin-backlink"),
       },
       {
         key: "hideProperties",
         name: "Hide properties count",
         desc: "The number of properties.",
+        requires: [PROPERTIES_CORE],
         css: hide(".status-bar-item.plugin-properties"),
       },
       {
         key: "hideSync",
         name: "Hide sync icon",
         desc: "The Obsidian Sync status icon.",
+        requires: [SYNC_CORE],
         css: hide(".status-bar-item.plugin-sync"),
       },
       {
         key: "hideEditingToolbar",
         name: "Hide Editing Toolbar button",
         desc: "The Editing Toolbar plugin's menu button.",
+        requires: [EDITING_TOOLBAR_PLUGIN],
         css: hide(".status-bar-item.editingToolbar-statusbar-button"),
       },
       {
         key: "fontSizeButton",
         name: "Font size button",
-        desc: "A button with the font size; click it for a slider to drag, click again or elsewhere to collapse it.",
+        desc: "A button with the font size; click it for up/down arrows and a slider, click again or elsewhere to collapse it.",
         css: CSS_FONT_SIZE_PANEL,
       },
       {
         key: "zoomButton",
         name: "Zoom button",
-        desc: "Shown only for a PDF, image, docx or other file that is not a note; click it for a zoom slider to drag.",
+        desc: "Shown for a note, PDF, image, docx or other file (not a canvas); click it for up/down arrows, a zoom slider for the whole tab and, outside notes, a Fit button. Ctrl + wheel outside notes: 5% per notch.",
+        requires: [DOCX_PART, EPUB_PART],
         css: CSS_ZOOM_PANEL,
+      },
+      {
+        key: "gitMenu",
+        name: "Git menu",
+        desc: "A click on the Git plugin's branch name opens a menu: commit, sync, pull, push, switch or create a branch, source control and history. Off: the click only switches branch.",
+        requires: [GIT_PLUGIN],
+        css: CSS_GIT_MENU,
       },
     ],
   },
@@ -833,17 +953,20 @@ const GROUPS = [
         key: "ticketBoardButton",
         name: "Ticket board button",
         desc: "A board icon in the left ribbon that opens the ticket queue's Kanban board (sire/tickets/ticket-queue.md).",
+        requires: [KANBAN_PLUGIN, TICKET_BOARD_FILE],
       },
       {
         key: "ticketBoardLock",
         name: "Read-only ticket board",
         desc: "The board is rewritten by tickets.py after every change, so dragging or editing a card would be lost: this blocks both and hides the edit buttons. Tickets change only in the terminal. Its two lanes also share the full width.",
+        requires: [KANBAN_PLUGIN, TICKET_BOARD_FILE],
         css: CSS_BOARD_LOCK,
       },
       {
         key: "kanbanCompactHeader",
         name: "Compact Kanban lane headers",
         desc: "The lane titles (Open, Blocked) take one line instead of several, on every Kanban board.",
+        requires: [KANBAN_PLUGIN],
         css: CSS_KANBAN_COMPACT_HEADER,
       },
     ],
@@ -884,7 +1007,6 @@ const HYPH_SKIP = [
 ].join(", ");
 
 const STYLE_ID_PREFIX = "interface-tweaks-"; // id of a tweak's <style> = prefix + its key
-const BOARD_PATH = "sire/tickets/ticket-queue.md"; // written by .verificare/tickets.py (its BOARD_FILE)
 const BOARD_VIEW_TYPE = "kanban"; // the Kanban plugin's view type (main.js getViewType)
 const BOARD_ICON = "square-kanban"; // a Lucide icon Obsidian 1.15.1 ships (the Kanban plugin's own lucide-trello is not in it)
 const BOARD_LOCK_CLASS = "interface-tweaks-locked-board"; // on the board view while locked
@@ -1048,6 +1170,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Zoom button: created once; it shows itself only for files that are not notes
     this.zoomButton = new ZoomButton(this);
     this.app.workspace.onLayoutReady(() => this.zoomButton.setEnabled(this.settings.zoomButton));
+    // Git menu: listens for clicks on the Git plugin's branch name while on
+    this.gitMenu = new GitMenu(this);
+    this.gitMenu.setEnabled(this.settings.gitMenu);
   }
 
   setUpHyphenation() {
@@ -1114,6 +1239,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.markBoardAll();
     if (this.fontSizeButton) this.fontSizeButton.setVisible(this.settings.fontSizeButton);
     if (this.zoomButton) this.zoomButton.setEnabled(this.settings.zoomButton);
+    if (this.gitMenu) this.gitMenu.setEnabled(this.settings.gitMenu);
 
     const signature = this.hyphSignature();
     if (signature !== this.lastHyphSignature) {
@@ -1577,6 +1703,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.fontSizeButton) this.fontSizeButton.collapse();
     // Takes back the CSS zoom of images and other views; a PDF keeps its scale
     if (this.zoomButton) this.zoomButton.setEnabled(false);
+    if (this.gitMenu) this.gitMenu.collapse();
     for (const styleEl of this.styleEls.values()) styleEl.remove();
     this.styleEls.clear();
     this.removeExplorerMarks();
@@ -1592,6 +1719,7 @@ module.exports = class InterfaceTweaks extends Plugin {
 const SUB_SETTING_INDENT = "2em"; // sliders and text fields sit indented under their toggle
 const TEXT_INPUT_WIDTH = "22em";
 const RESET_ICON = "lucide-rotate-ccw";
+const MISSING_PLUGIN_OPACITY = "0.5"; // a row with a missing requirement
 
 const TAB_GAP = "6px"; // space between the tab buttons
 const TAB_BAR_MARGIN = "12px"; // space under the tab bar
@@ -1654,14 +1782,47 @@ class InterfaceTweaksTab extends PluginSettingTab {
           .setValue(this.plugin.settings[item.key])
           .onChange((value) => this.setAndSave(item.key, value))
       );
-      return;
+    } else {
+      row.addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings[item.key]).onChange(async (value) => {
+          await this.setAndSave(item.key, value);
+          if (item.sliders || item.texts) this.display(); // show or hide its sub-settings
+        })
+      );
     }
-    row.addToggle((toggle) =>
-      toggle.setValue(this.plugin.settings[item.key]).onChange(async (value) => {
-        await this.setAndSave(item.key, value);
-        if (item.sliders || item.texts) this.display(); // show or hide its sub-settings
-      })
-    );
+    this.markRequirements(row, item);
+  }
+
+  /* A tweak with requirements (see `requires` above GROUPS): its title ends
+     with them in brackets, italic, not bold, each followed by a green check
+     or a red x (2026-12-01). A missing requirement that is not a
+     `part` dims the row and locks its toggle; the saved value is kept, so
+     the tweak works again once the requirement is back. Checked each time
+     the tab is drawn, so reopening the tab is enough. Obsidian's CSS gives a
+     disabled setting row no look of its own, hence the opacity. */
+  markRequirements(row, item) {
+    if (!item.requires) return;
+    const noteEl = row.nameEl.createSpan();
+    noteEl.style.fontStyle = "italic";
+    noteEl.style.fontWeight = "normal";
+    noteEl.append(" (requires ");
+
+    let locked = false;
+    item.requires.forEach((requirement, index) => {
+      if (index > 0) noteEl.append(", ");
+      const forPart = requirement.part ? ` for ${requirement.part}` : "";
+      noteEl.append(`${requirement.text}${forPart} `);
+
+      const met = requirement.isMet(this.app);
+      const markEl = noteEl.createSpan({ text: met ? MET_MARK : MISSING_MARK });
+      markEl.style.color = met ? "var(--text-success)" : "var(--text-error)";
+      if (!met && !requirement.part) locked = true;
+    });
+    noteEl.append(")");
+
+    if (!locked) return;
+    row.settingEl.style.opacity = MISSING_PLUGIN_OPACITY;
+    row.setDisabled(true); // Setting.setDisabled also disables the toggle or dropdown
   }
 
   addTextRow(textField) {
@@ -1715,9 +1876,10 @@ class InterfaceTweaksTab extends PluginSettingTab {
 /* Font size button in the status bar (2026-11-11).
 
    The button shows the a-large-small icon (large A, small a) and the current
-   size. A click opens a small panel above it with a slider to drag; a
-   second click on the button, a click anywhere else or Escape collapses it
-   again.
+   size. A click opens a small panel above it: on the left an up and a down
+   arrow, one step each (2026-12-01), on the right the title, a reset
+   button and a slider to drag. A second click on the button, a click
+   anywhere else or Escape collapses it again.
 
    The size is Obsidian's own Settings > Appearance > Font size. The plugin
    reads and writes it with app.getBaseFontSize() and app.setBaseFontSize(n),
@@ -1735,6 +1897,17 @@ const FONT_SIZE_STEP = 1; // px
 const FONT_SIZE_DEFAULT = 16; // px
 const PANEL_GAP = 6; // px between the panel and the top of the status bar
 const FONT_SIZE_ICON = "a-large-small";
+// Lucide icons of the up/down arrows in the font size and zoom panels
+const STEP_UP_ICON = "chevron-up";
+const STEP_DOWN_ICON = "chevron-down";
+
+// An icon-only arrow button of a panel, calling onClick on each click
+function createStepButton(parentEl, icon, label, onClick) {
+  const stepEl = parentEl.createEl("button");
+  stepEl.setAttribute("aria-label", label);
+  setIcon(stepEl, icon);
+  stepEl.addEventListener("click", onClick);
+}
 
 class FontSizeButton {
   constructor(plugin) {
@@ -1782,6 +1955,13 @@ class FontSizeButton {
     this.app.setBaseFontSize(size); // also fires css-change, which calls updateLabel()
   }
 
+  // One arrow click: the size plus delta, kept inside the slider's limits
+  stepSize(delta) {
+    const size = this.currentSize();
+    const next = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, size + delta));
+    if (next !== size) this.setSize(next);
+  }
+
   // A click on the button: open the panel, or close it when it is open
   toggle() {
     if (this.panelEl) {
@@ -1791,17 +1971,26 @@ class FontSizeButton {
     }
   }
 
-  // Build the panel: a title with a reset button, and the slider under them
+  /* Build the panel: the up and down arrows in a column on the left; on the
+     right a title with a reset button, and the slider under them */
   expand() {
     this.panelEl = document.body.createDiv({ cls: "interface-tweaks-font-panel" });
+    const bodyEl = this.panelEl.createDiv({ cls: "interface-tweaks-font-body" });
 
-    const row = this.panelEl.createDiv({ cls: "interface-tweaks-font-row" });
+    const stepsEl = bodyEl.createDiv({ cls: "interface-tweaks-font-steps" });
+    createStepButton(stepsEl, STEP_UP_ICON, "Larger font", () => this.stepSize(FONT_SIZE_STEP));
+    createStepButton(stepsEl, STEP_DOWN_ICON, "Smaller font", () =>
+      this.stepSize(-FONT_SIZE_STEP)
+    );
+
+    const mainEl = bodyEl.createDiv({ cls: "interface-tweaks-font-main" });
+    const row = mainEl.createDiv({ cls: "interface-tweaks-font-row" });
     this.titleEl = row.createSpan();
     const resetEl = row.createEl("button", { text: `Reset (${FONT_SIZE_DEFAULT})` });
     resetEl.addEventListener("click", () => this.setSize(FONT_SIZE_DEFAULT));
 
     // The class "slider" gives the input Obsidian's own slider look
-    this.sliderEl = this.panelEl.createEl("input", { cls: "slider" });
+    this.sliderEl = mainEl.createEl("input", { cls: "slider" });
     this.sliderEl.type = "range";
     this.sliderEl.min = String(FONT_SIZE_MIN);
     this.sliderEl.max = String(FONT_SIZE_MAX);
@@ -1839,11 +2028,16 @@ class FontSizeButton {
 
 /* Zoom button in the status bar (2026-11-13).
 
-   Shown only while the most recent tab shows a file that is not a note (not
-   .md, and not .canvas, which has its own zoom): PDF, image, docx, epub and
-   the like. It shows the zoom-in icon and the tab's zoom in percent. A click
-   opens a panel with a slider to drag and preset buttons (ZOOM_PRESETS,
-   100% among them, which also takes back a CSS zoom); it closes like
+   Shown while the most recent tab shows a file that is not a .canvas (which
+   has its own zoom): a note, PDF, image, docx, epub and the like. Notes were
+   skipped until the owner asked for a whole-note zoom (2026-12-01); in a note it
+   scales text, figures and margins together, beside the font size button,
+   which changes only the text. It shows the zoom-in icon and the tab's zoom
+   in percent. A click opens a panel with up/down arrows on the left, one
+   ZOOM_STEP each (2026-12-01), with a Fit button under them for
+   every file that is not a note (FIT_* below), and on the right a slider to
+   drag and preset buttons (ZOOM_PRESETS, 100% among them, which also takes back a CSS
+   zoom); it closes like
    the font size panel (the button again, a click elsewhere, Escape).
 
    PDF tabs: the button sets the scale of PDF.js itself, so the pages are
@@ -1871,9 +2065,22 @@ const ZOOM_STEP = 5; // %
 const ZOOM_DEFAULT = 100; // %
 const ZOOM_PRESETS = [100, 150, 200]; // % (2026-11-13): one button each, under the slider
 const ZOOM_ICON = "zoom-in"; // Lucide icon shipped with Obsidian 1.15.1
-// Notes have the font size button and a canvas has its own zoom, so neither gets this one
-const ZOOM_SKIP_EXTENSIONS = ["md", "canvas"];
+// A canvas has its own zoom, so it does not get this one
+const ZOOM_SKIP_EXTENSIONS = ["canvas"];
 const PDF_VIEW_TYPE = "pdf";
+/* Fit button (2026-12-01), not shown for notes. PDF: PDF.js's own
+   "page-width" scale (page as wide as the tab; "page-fit", the whole page
+   height included, left a portrait page small in a wide tab). Image: Obsidian's image view puts
+   the <img> in .image-container (1.15.1 app.js); fit = whole picture in the
+   tab. docx: the Docxer plugin renders each page as a <section> in
+   .docx-wrapper (docx-preview); fit = page as wide as the tab. Anything else
+   (epub...) wraps its text to the tab, so fit = 100%. */
+const NOTE_EXTENSION = "md";
+// Wheel movement (deltaY, px) for one Ctrl + wheel zoom step; meant to be one mouse notch (untested)
+const WHEEL_STEP_DELTA = 50;
+const PDF_FIT_SCALE = "page-width";
+const FIT_IMAGE_SELECTOR = ".image-container img";
+const FIT_PAGE_SELECTOR = ".docx-wrapper > section";
 const PDF_RETRY_MS = 250; // wait between two looks for a PDF viewer still loading
 const PDF_RETRY_COUNT = 20; // about 5 s in all
 
@@ -1903,6 +2110,13 @@ class ZoomButton {
     plugin.registerEvent(this.app.workspace.on("layout-change", () => this.refresh()));
     // Another file opened in the same tab fires neither event above
     plugin.registerEvent(this.app.workspace.on("file-open", () => this.refresh()));
+    /* Ctrl + wheel. Capture phase, so it runs before the PDF view's own
+       Ctrl + wheel zoom; passive false, or preventDefault is ignored. */
+    this.wheelDelta = 0; // wheel movement not yet turned into a step
+    plugin.registerDomEvent(document, "wheel", (event) => this.onCtrlWheel(event), {
+      capture: true,
+      passive: false,
+    });
     plugin.registerDomEvent(document, "mousedown", (event) => this.collapseIfOutside(event));
     plugin.registerDomEvent(document, "keydown", (event) => {
       if (event.key === "Escape") this.collapse();
@@ -1919,7 +2133,7 @@ class ZoomButton {
     this.refresh();
   }
 
-  // The tab to zoom: the most recent one, if it shows a file that is not a note
+  // The tab to zoom: the most recent one, if it shows a file that is not a canvas
   zoomableView() {
     const view = this.app.workspace.getMostRecentLeaf()?.view;
     const file = view?.file;
@@ -2012,6 +2226,67 @@ class ZoomButton {
     this.updateLabel();
   }
 
+  // The Fit button: page width for a PDF or docx, the whole picture for an image (see FIT_* above)
+  fitToPage() {
+    const pdfViewer = this.pdfViewerOf(this.view);
+    if (pdfViewer) {
+      pdfViewer.currentScaleValue = PDF_FIT_SCALE; // fires scalechanging, which calls updateLabel()
+      return;
+    }
+    // A PDF still loading has nothing to fit yet
+    if (this.isPdf(this.view)) return;
+    this.setZoom(this.fitZoom());
+  }
+
+  // The CSS zoom, in %, that fits the tab's image or docx page into the tab
+  fitZoom() {
+    const areaEl = this.view.contentEl; // not zoomed itself: only its children are
+    // Measure at 100%, so the current zoom does not skew the sizes
+    this.applyCssZoom(this.view, ZOOM_DEFAULT);
+
+    let ratio = 1;
+    const imageEl = areaEl.querySelector(FIT_IMAGE_SELECTOR);
+    const pageEl = areaEl.querySelector(FIT_PAGE_SELECTOR);
+    if (imageEl && imageEl.naturalWidth) {
+      ratio = Math.min(
+        areaEl.clientWidth / imageEl.naturalWidth,
+        areaEl.clientHeight / imageEl.naturalHeight
+      );
+    } else if (pageEl && pageEl.offsetWidth) {
+      ratio = areaEl.clientWidth / pageEl.offsetWidth;
+    }
+    // Rounded down, so the fit never spills over by a fraction of a percent
+    const zoom = Math.floor(ratio * 100);
+    return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+  }
+
+  /* Ctrl + wheel over a file that is not a note (2026-12-01): one
+     ZOOM_STEP per wheel notch, like the arrows. A touchpad pinch sends many
+     small Ctrl + wheel events, so movement adds up until WHEEL_STEP_DELTA;
+     meant to be one mouse notch. In a note Ctrl + wheel stays
+     Obsidian's font size. */
+  onCtrlWheel(event) {
+    if (!event.ctrlKey || !this.view) return;
+    if (this.view.file?.extension === NOTE_EXTENSION) return;
+    if (!this.view.contentEl.contains(event.target)) return;
+    event.preventDefault(); // no page scroll, no Electron zoom
+    event.stopPropagation(); // no PDF.js zoom of its own
+
+    this.wheelDelta += event.deltaY;
+    if (Math.abs(this.wheelDelta) < WHEEL_STEP_DELTA) return;
+    // Wheel up (negative deltaY) zooms in
+    const direction = this.wheelDelta < 0 ? 1 : -1;
+    this.wheelDelta = 0;
+    this.stepZoom(direction * ZOOM_STEP);
+  }
+
+  // One arrow click: the zoom plus delta, kept inside the slider's limits
+  stepZoom(delta) {
+    const zoom = this.currentZoom();
+    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom + delta));
+    if (next !== zoom) this.setZoom(next);
+  }
+
   // CSS zoom on a tab, remembered while it stays open (100% = none)
   storeCssZoom(view, zoom) {
     this.applyCssZoom(view, zoom);
@@ -2037,13 +2312,29 @@ class ZoomButton {
     }
   }
 
-  // Build the panel: the title, the slider, then one button per preset zoom
+  /* Build the panel: the up and down arrows in a column on the left; on the
+     right the title, the slider, then one button per preset zoom. The
+     arrow classes get their look from CSS_ZOOM_PANEL, copied from the font
+     size panel's. */
   expand() {
     this.panelEl = document.body.createDiv({ cls: "interface-tweaks-zoom-panel" });
-    this.titleEl = this.panelEl.createDiv();
+    const bodyEl = this.panelEl.createDiv({ cls: "interface-tweaks-zoom-body" });
+
+    const stepsEl = bodyEl.createDiv({ cls: "interface-tweaks-zoom-steps" });
+    createStepButton(stepsEl, STEP_UP_ICON, "Zoom in", () => this.stepZoom(ZOOM_STEP));
+    createStepButton(stepsEl, STEP_DOWN_ICON, "Zoom out", () => this.stepZoom(-ZOOM_STEP));
+    // Fit, under the arrows (2026-12-01); a note wraps to the tab already, so it has none
+    if (this.view.file?.extension !== NOTE_EXTENSION) {
+      const fitEl = stepsEl.createEl("button", { text: "Fit" });
+      fitEl.setAttribute("aria-label", "Fit to page");
+      fitEl.addEventListener("click", () => this.fitToPage());
+    }
+
+    const mainEl = bodyEl.createDiv({ cls: "interface-tweaks-zoom-main" });
+    this.titleEl = mainEl.createDiv();
 
     // The class "slider" gives the input Obsidian's own slider look
-    this.sliderEl = this.panelEl.createEl("input", { cls: "slider" });
+    this.sliderEl = mainEl.createEl("input", { cls: "slider" });
     this.sliderEl.type = "range";
     this.sliderEl.min = String(ZOOM_MIN);
     this.sliderEl.max = String(ZOOM_MAX);
@@ -2052,7 +2343,7 @@ class ZoomButton {
     this.sliderEl.addEventListener("input", () => this.setZoom(Number(this.sliderEl.value)));
 
     // One click jumps to a preset; 100% also takes back a CSS zoom
-    const presetsEl = this.panelEl.createDiv({ cls: "interface-tweaks-zoom-row" });
+    const presetsEl = mainEl.createDiv({ cls: "interface-tweaks-zoom-row" });
     for (const zoom of ZOOM_PRESETS) {
       const presetEl = presetsEl.createEl("button", { text: `${zoom}%` });
       presetEl.addEventListener("click", () => this.setZoom(zoom));
@@ -2082,6 +2373,125 @@ class ZoomButton {
     if (!this.panelEl) return;
     if (this.panelEl.contains(event.target)) return;
     if (this.buttonEl.contains(event.target)) return;
+    this.collapse();
+  }
+}
+
+/* Git menu in the status bar (2026-12-01).
+
+   Sits on the Git plugin's (obsidian-git) branch name in the status bar. A
+   click on it opens a panel above it with the branch and the main Git
+   actions, one button each. The panel closes like the font size panel (the
+   branch name again, a click elsewhere, Escape) and when an action starts.
+
+   Each button runs one of the Git plugin's own commands with
+   app.commands.executeCommandById("obsidian-git:<id>"), ids from
+   obsidian-git 2.44.0 main.js. The Git plugin does the work, asks for the
+   commit message or the branch, and reports errors the way it always does.
+
+   The branch name has no class of its own: obsidian-git 2.44.0 keeps it at
+   plugin.branchBar.statusBarEl and creates it only once Git is ready (and
+   again after a reload), so it is looked up on every click instead of kept.
+   Its own click handler switches branch; a click listener on document in the
+   capture phase runs first and stops the click from reaching it. branchBar
+   is internal, not public API: if an update renames it, the branch name
+   keeps its own behaviour and nothing breaks. */
+
+const GIT_COMMAND_PREFIX = `${GIT_PLUGIN.id}:`;
+// One button per action, in this order; command = the Git plugin's command id
+const GIT_ACTIONS = [
+  { command: "commit-smart-specified-message", label: "Commit...", icon: "git-commit-horizontal" },
+  { command: "push", label: "Commit and sync", icon: "refresh-cw" },
+  { command: "pull", label: "Pull", icon: "arrow-down-to-line" },
+  { command: "push2", label: "Push", icon: "arrow-up-from-line" },
+  { command: "switch-branch", label: "Switch branch", icon: "git-branch" },
+  { command: "create-branch", label: "New branch", icon: "git-branch-plus" },
+  { command: "open-git-view", label: "Source control", icon: "git-compare" },
+  { command: "open-history-view", label: "History", icon: "history" },
+];
+
+class GitMenu {
+  constructor(plugin) {
+    this.app = plugin.app;
+    this.enabled = false; // the settings toggle, set by setEnabled()
+    this.panelEl = null; // the open panel; null while collapsed
+    this.anchorEl = null; // the branch name the open panel sits on
+
+    // Capture phase: runs before the Git plugin's own click handler
+    plugin.registerDomEvent(document, "click", (event) => this.onClick(event), { capture: true });
+    plugin.registerDomEvent(document, "mousedown", (event) => this.collapseIfOutside(event));
+    plugin.registerDomEvent(document, "keydown", (event) => {
+      if (event.key === "Escape") this.collapse();
+    });
+  }
+
+  // The settings toggle; off gives the branch name its own click back
+  setEnabled(enabled) {
+    this.enabled = enabled;
+    if (!enabled) this.collapse();
+  }
+
+  // The Git plugin's branch name in the status bar, or null (plugin off, Git not ready)
+  branchEl() {
+    return this.app.plugins.getPlugin(GIT_PLUGIN.id)?.branchBar?.statusBarEl ?? null;
+  }
+
+  // A click on the branch name opens or closes the menu instead of switching branch
+  onClick(event) {
+    if (!this.enabled) return;
+    const branchEl = this.branchEl();
+    if (!branchEl || !branchEl.contains(event.target)) return;
+    event.stopPropagation();
+    if (this.panelEl) {
+      this.collapse();
+    } else {
+      this.expand(branchEl);
+    }
+  }
+
+  // Build the panel: the branch name as title, then one button per action
+  expand(branchEl) {
+    this.anchorEl = branchEl;
+    this.panelEl = document.body.createDiv({ cls: "interface-tweaks-git-panel" });
+    this.panelEl.createDiv({ text: `Branch: ${branchEl.textContent}` });
+
+    const actionsEl = this.panelEl.createDiv({ cls: "interface-tweaks-git-actions" });
+    for (const action of GIT_ACTIONS) {
+      const actionEl = actionsEl.createEl("button");
+      setIcon(actionEl.createSpan(), action.icon);
+      actionEl.createSpan({ text: action.label });
+      actionEl.addEventListener("click", () => this.run(action.command));
+    }
+    this.placePanel();
+  }
+
+  // Close the menu first, so it is out of the way of the Git plugin's prompts
+  run(command) {
+    this.collapse();
+    this.app.commands.executeCommandById(GIT_COMMAND_PREFIX + command);
+  }
+
+  // Above the branch name, right edges aligned, so the panel never leaves the window
+  placePanel() {
+    const rect = this.anchorEl.getBoundingClientRect();
+    this.panelEl.style.bottom = `${window.innerHeight - rect.top + PANEL_GAP}px`;
+    this.panelEl.style.right = `${window.innerWidth - rect.right}px`;
+  }
+
+  // Remove the panel; does nothing while it is closed
+  collapse() {
+    if (!this.panelEl) return;
+    this.panelEl.remove();
+    this.panelEl = null;
+    this.anchorEl = null;
+  }
+
+  // A click outside both the panel and the branch name closes the panel. The
+  // branch name is excluded because onClick() toggles it.
+  collapseIfOutside(event) {
+    if (!this.panelEl) return;
+    if (this.panelEl.contains(event.target)) return;
+    if (this.anchorEl.contains(event.target)) return;
     this.collapse();
   }
 }
