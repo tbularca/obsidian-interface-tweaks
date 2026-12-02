@@ -427,6 +427,7 @@ const INFO_ICON = "info"; // the button whose tooltip holds a setting's full exp
 const INFO_TOOLTIP_DELAY_MS = 500; // hover time before that tooltip shows (2026-12-02)
 const WIDE_TOOLTIP_CLASS = "mod-wide"; // Obsidian's wider tooltip, 400 px (1.15.1 app.css: .tooltip.mod-wide)
 const WARNING_BUTTON_CLASS = "mod-warning"; // Obsidian's red button (1.15.1 app.css: button.mod-warning)
+const SLIDER_SAVE_DELAY_MS = 300; // a dragged slider is saved once it rests this long (saveSliderSoon)
 
 /* The confirmation asked after a click on "Reset all settings" (2026-12-01: a red button, checked after the press). An Obsidian Modal, not
    window.confirm(), so it looks like the rest of the app. onConfirm runs only
@@ -487,6 +488,14 @@ class TweaksSettingTab extends PluginSettingTab {
     this.query = ""; // text in the search field
     this.bodyEl = null; // everything under the top bar, redrawn by drawBody()
     this.itemsEl = null; // where the setting rows go (the body)
+    this.sliderSaveTimer = null; // pending save of a dragged slider (saveSliderSoon)
+  }
+
+  /* Obsidian calls hide() when the tab is left, the Settings window closes
+     or the tab is removed (1.15.1 app.js: closeActiveTab and openTab call
+     tab.hide()): a slider save still waiting is done now, never lost */
+  hide() {
+    this.flushSliderSave();
   }
 
   display() {
@@ -744,13 +753,30 @@ class TweaksSettingTab extends PluginSettingTab {
         .setValue(this.plugin.settings[slider.key])
         .setInstant(true)
         .setDynamicTooltip()
-        .onChange(async (value) => {
+        .onChange((value) => {
           this.plugin.settings[slider.key] = value;
           row.setName(label());
-          await this.plugin.save();
+          this.plugin.applyCss(); // the look follows the slider at once
+          this.saveSliderSoon();
         })
     );
     this.addResetButton(row, slider);
+  }
+
+  /* setInstant(true) fires onChange on every step of a drag. Writing
+     data.json and rerunning the full apply() each time is wasted work, so
+     they wait until the slider rests for SLIDER_SAVE_DELAY_MS. */
+  saveSliderSoon() {
+    window.clearTimeout(this.sliderSaveTimer);
+    this.sliderSaveTimer = window.setTimeout(() => this.flushSliderSave(), SLIDER_SAVE_DELAY_MS);
+  }
+
+  // The waiting slider save, if any, done now
+  flushSliderSave() {
+    if (this.sliderSaveTimer === null) return;
+    window.clearTimeout(this.sliderSaveTimer);
+    this.sliderSaveTimer = null;
+    this.plugin.save();
   }
 
   // A button that puts a slider, a text field or a dropdown back to its default
@@ -2083,6 +2109,7 @@ class ZoomButton {
     this.cssZoom = new Map(); // view -> zoom in %, only for tabs zoomed with CSS
     this.pdfBus = null; // eventBus of the PDF whose scale changes we listen to
     this.pdfRetries = 0; // looks so far for the viewer of a PDF still loading
+    this.pdfRetryTimer = null; // the pending one of those looks, or null
     this.onPdfScale = () => this.updateLabel();
 
     // Obsidian removes a status bar item by itself when the plugin unloads
@@ -2117,6 +2144,8 @@ class ZoomButton {
     if (!enabled) {
       for (const view of this.cssZoom.keys()) this.applyCssZoom(view, ZOOM_DEFAULT);
       this.cssZoom.clear();
+      if (this.pdfRetryTimer !== null) window.clearTimeout(this.pdfRetryTimer);
+      this.pdfRetryTimer = null;
     }
     this.refresh();
   }
@@ -2178,7 +2207,12 @@ class ZoomButton {
        (or a new viewer with a new eventBus) only appears a moment later. */
     if (this.isPdf(this.view) && this.pdfRetries < PDF_RETRY_COUNT) {
       this.pdfRetries++;
-      window.setTimeout(() => this.refresh(), PDF_RETRY_MS);
+      // One timer at a time, so setEnabled(false) has a single one to clear
+      window.clearTimeout(this.pdfRetryTimer);
+      this.pdfRetryTimer = window.setTimeout(() => {
+        this.pdfRetryTimer = null;
+        this.refresh();
+      }, PDF_RETRY_MS);
     }
   }
 
@@ -2964,7 +2998,14 @@ class ParagraphNumbers {
     plugin.registerMarkdownPostProcessor((el, context) => this.numberSection(el, context));
     // Live Preview: line decorations, numbered again when the cache reports the saved note
     plugin.registerEditorExtension(this.editorExtension());
-    plugin.registerEvent(this.app.metadataCache.on("changed", (file, data) => this.refreshEditors(file, data)));
+    /* Off, every save would still rebuild empty decorations: skip it. The
+       guard sits here, not in refreshEditors, because setEnabled(false)
+       needs that one refresh to clear the numbers. */
+    plugin.registerEvent(
+      this.app.metadataCache.on("changed", (file, data) => {
+        if (this.enabled) this.refreshEditors(file, data);
+      })
+    );
 
     const workspace = this.app.workspace;
     const onWorkspaceChange = () => this.refresh();
