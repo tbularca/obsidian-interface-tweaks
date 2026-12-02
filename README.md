@@ -9,7 +9,7 @@ The plugin is written for a specific vault. The general settings tabs come first
 | Group | Tweaks |
 |---|---|
 | Text | Wider text, text alignment, compact prose and math spacing, hyphenation (Romanian and English, by folder lists), subtle callouts |
-| Note tools | A minimap beside every note, left or right (click, drag or wheel to scroll, heading label on hover, a header button hides it per note, remembered; a slider trades Reading view smoothness for less work); faint paragraph numbers outside the text (off in every note, a header button turns them on per note, remembered); the Editing Toolbar kept when the window loses focus |
+| Note tools | A minimap beside every note, left or right (click, drag or wheel to scroll, heading label on hover, a header button hides it per note, remembered; the Reading view tracking slider trades exactness for less work); faint paragraph numbers outside the text (off in every note, a header button turns them on per note, remembered); the Editing Toolbar kept when the window loses focus |
 | Sidebars | Hide the help button and the backlinks, properties and outgoing links tabs; a ribbon button that opens these settings |
 | Status bar | Hide the backlinks and properties counts, the sync icon, the Editing Toolbar button and the Git status icon; font size button; zoom button; word count details on hover (words, characters, lines and paragraphs in Reading and Source view, the note's figures and links); Git menu on the Git plugin's branch name |
 | PDF | A marker in the thumbnail sidebar showing the part of each page the main view shows (frame or bar, adjustable strength) |

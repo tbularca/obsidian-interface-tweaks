@@ -162,6 +162,17 @@ const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration, EditorView } = require("@codemirror/view");
 const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
+/* The editor's folded ranges (folded headings and lists), for the minimap.
+   Obsidian 1.15.1 maps @codemirror/language for plugins and it exports
+   foldedRanges (app.js module map). Read in a try: if an update drops it,
+   the minimap shows folded lines and nothing else breaks. */
+const foldedRanges = (() => {
+  try {
+    return require("@codemirror/language").foldedRanges ?? null;
+  } catch (error) {
+    return null;
+  }
+})();
 
 const KEEP_ALL = 1e7; // px: larger than any note, so nothing is detached
 const SIDE_FIGURE = /\|(left|right)\]\]/; // the end of ![[fig|left]] or ![[fig|right]] in a note's text
@@ -1119,26 +1130,80 @@ const GROUPS = [
           "The list button in the tab header, or the command Toggle minimap, shows or hides it for that note, remembered after a restart.",
           "",
           "Settings:",
-          "The last slider trades smoothness in Reading view for less work while scrolling.",
+          "The Reading view tracking slider trades exactness for less work while scrolling in Reading view.",
         ],
         css: CSS_NOTE_MINIMAP,
         dropdowns: [
-          { key: "minimapSide", name: "Side", options: { left: "Left", right: "Right" }, default: "left" },
+          {
+            key: "minimapSide",
+            name: "Side",
+            options: { left: "Left", right: "Right" },
+            default: "left",
+            desc: [
+              "The edge of the note the strip sits on.",
+              "The text keeps that much space free on that side, so nothing is hidden under the strip.",
+            ],
+          },
         ],
         sliders: [
-          { key: "minimapWidth", name: "Strip width", unit: "px", min: 60, max: 160, step: 5, default: 90 },
-          // 100% = the first look (plain text at 0.45 alpha); 30% by default, subtler (2026-12-01)
-          { key: "minimapTextOpacity", name: "Minimap text opacity", unit: "%", min: 10, max: 100, step: 5, default: 30 },
-          { key: "minimapMarkerStrength", name: "Marker strength", unit: "%", min: 50, max: 150, step: 5, default: 90 },
-          // How often Reading view's exact top line is read while scrolling (NoteMinimaps.readingViewTop; 2026-12-02)
           {
-            key: "minimapReadingLightness",
-            name: "Reading view: smooth (0%) to light (100%)",
+            key: "minimapWidth",
+            name: "Strip width",
+            unit: "px",
+            min: 60,
+            max: 160,
+            step: 5,
+            default: 90,
+            desc: ["How wide the strip is.", "The same width is kept free beside the text."],
+          },
+          // 100% = the first look (plain text at 0.45 alpha); 30% by default, subtler (2026-12-01)
+          {
+            key: "minimapTextOpacity",
+            name: "Minimap text opacity",
+            unit: "%",
+            min: 10,
+            max: 100,
+            step: 5,
+            default: 30,
+            desc: [
+              "How strongly the note's lines are drawn on the strip.",
+              "It scales every line kind alike: text, headings, code, quotes and the frontmatter.",
+            ],
+          },
+          {
+            key: "minimapMarkerStrength",
+            name: "Marker strength",
+            unit: "%",
+            min: 50,
+            max: 150,
+            step: 5,
+            default: 90,
+            desc: [
+              "How strongly the frame over the part in view is drawn.",
+              "It has the look of the PDF viewport marker, at this strength.",
+            ],
+          },
+          // How often Reading view's exact top line is read while scrolling (NoteMinimaps.readingViewport; 2026-12-02)
+          {
+            key: "minimapTrackingLightness",
+            name: "Reading view tracking: exact (0%) to light (100%)",
             unit: "%",
             min: 0,
             max: 100,
             step: 10,
             default: 30,
+            desc: [
+              "Reading view only: how often the minimap asks Obsidian exactly which line is at the top while you scroll. Each exact read costs real work.",
+              "",
+              "0% (exact):",
+              "An exact read on every frame. The frame is always exactly right.",
+              "",
+              "100% (light):",
+              "An exact read at most every 150 ms. In between, the frame moves by how far you scrolled, at the speed of the last two exact reads.",
+              "",
+              "When you stop scrolling, one more exact read puts the frame in place.",
+              "Editing mode is not affected: there the top line is cheap to find.",
+            ],
           },
         ],
       },
@@ -1581,6 +1646,11 @@ function migrateOldSettings(data) {
   delete data.justifiedText;
   // 2.3.0 briefly opened every file at a saved zoom; dropped the same day (2026-11-13)
   delete data.zoomValue;
+  // The minimap's Reading view slider was saved as minimapReadingLightness before 2.10.0
+  if ("minimapReadingLightness" in data && !("minimapTrackingLightness" in data)) {
+    data.minimapTrackingLightness = data.minimapReadingLightness;
+  }
+  delete data.minimapReadingLightness;
 }
 
 /* mocs.md wants `moc` last in the frontmatter, but a key added by
@@ -2664,6 +2734,18 @@ class InterfaceTweaksTab extends PluginSettingTab {
     );
   }
 
+  /* A slider's or dropdown's row: "Default: ..." on its line and, when the
+     sub-setting has an explanation (desc, lines like an item's), the info
+     button with it (2026-12-02) */
+  describeSubRow(row, subSetting, defaultText) {
+    const line = `Default: ${defaultText}`;
+    if (subSetting.desc) {
+      this.describeRow(row, line, subSetting.desc);
+    } else {
+      row.setDesc(line);
+    }
+  }
+
   addTextRow(textField) {
     const row = new Setting(this.itemsEl).setName(textField.name);
     this.markSubRow(row);
@@ -2679,10 +2761,9 @@ class InterfaceTweaksTab extends PluginSettingTab {
 
   // A choice between a few options, under its toggle (e.g. the PDF viewport marker's style)
   addDropdownRow(dropdown) {
-    const row = new Setting(this.itemsEl)
-      .setName(dropdown.name)
-      .setDesc(`Default: ${dropdown.options[dropdown.default]}`);
+    const row = new Setting(this.itemsEl).setName(dropdown.name);
     this.markSubRow(row);
+    this.describeSubRow(row, dropdown, dropdown.options[dropdown.default]);
     row.addDropdown((control) =>
       control
         .addOptions(dropdown.options)
@@ -2695,10 +2776,9 @@ class InterfaceTweaksTab extends PluginSettingTab {
   addSliderRow(slider) {
     // The row's name shows the current value, so it is rebuilt on every change
     const label = () => `${slider.name}: ${this.plugin.settings[slider.key]} ${slider.unit}`;
-    const row = new Setting(this.itemsEl)
-      .setName(label())
-      .setDesc(`Default: ${slider.default} ${slider.unit}`);
+    const row = new Setting(this.itemsEl).setName(label());
     this.markSubRow(row);
+    this.describeSubRow(row, slider, `${slider.default} ${slider.unit}`);
     row.addSlider((control) =>
       control
         .setLimits(slider.min, slider.max, slider.step)
@@ -3901,8 +3981,11 @@ class PdfViewportMarkers {
    long paragraph. Headings, code blocks, quotes and callouts, and the
    frontmatter get their own colour, read from the theme's CSS variables, so
    the strip follows light and dark mode. A frame with the PDF marker's look
-   starts at the line at the top of the tab and is as tall as the share of
-   the note the tab shows (minimapFrameHeight). When the note is taller
+   covers the lines on screen, from the top line to the bottom one
+   (minimapFrameHeight), and glides to a new place or size. Lines the note
+   does not show (a collapsed callout's body, a folded heading or list,
+   %% comments in Reading view) take no rows on the strip, so the strip
+   matches the screen (NoteMinimaps.applyLayout). When the note is taller
    than the strip, the strip scrolls with the note (as in VS Code), so the
    frame always stays on it. A click centres the frame on the pointer;
    dragging moves the frame, and the note with it; the wheel over the strip
@@ -3935,8 +4018,8 @@ class PdfViewportMarkers {
      getScroll and applyScroll call these). Before the sections are
      measured getScroll returns null, and the scroll fraction times the
      number of source lines stands in. getScroll costs real work per call,
-     so the "smooth to light" slider sets how often it runs while scrolling;
-     in between the line is estimated (readingViewTop).
+     so the "Reading view tracking" slider sets how often it runs while scrolling;
+     in between the line is estimated (readingViewport).
    All are internal fields, checked before use: if an update renames them,
    that mode shows no frame (Reading view: falls back to the scroll
    fraction) and nothing breaks.
@@ -3992,7 +4075,7 @@ const MINIMAP_GLIDE_SNAP_PX = 0.5; // closer than this, the glide ends on its ta
 // Longest time one glide step counts (glideStep): two frames at 60 fps, so a scroll from rest starts gently
 const MINIMAP_GLIDE_MAX_STEP_MS = 34;
 // Light end of the Reading view slider: an exact top line at most this often while scrolling (a chosen value)
-const MINIMAP_READING_MAX_INTERVAL_MS = 150;
+const MINIMAP_TRACKING_MAX_INTERVAL_MS = 150;
 // Canvas drawn this far above and below the strip (CSS px), so a scroll of up to this much needs no new paint; a chosen value
 const MINIMAP_PAINT_MARGIN_PX = 400;
 // The frame's CSS transition between two updates (CSS_NOTE_MINIMAP); a chosen value, a few frames at 60 fps
@@ -4016,6 +4099,9 @@ const MINIMAP_HEADING = /^#{1,6}\s/;
 // A heading's leading #s and a closing run of #s, if any: not part of its label
 const MINIMAP_HEADING_MARKS = /^#{1,6}\s+|\s+#+\s*$/g;
 const MINIMAP_QUOTE = /^\s*>/; // a quote or a callout line (a callout is a quote that starts with [!type])
+const MINIMAP_TOP_QUOTE = /^>/; // a top-level quote line (no indent), where a foldable callout and its body sit
+// A collapsible callout's first line: "> [!type]+" or "> [!type]-" (data-callout-fold, 1.15.1 app.js)
+const MINIMAP_CALLOUT_START = /^>\s*\[![^\]]+\]([+-])/;
 const MINIMAP_FRONTMATTER_FENCE = /^---\s*$/; // first and last line of the frontmatter
 
 /* How each kind of line is drawn: the theme variable of its colour, its
@@ -4069,8 +4155,12 @@ function minimapKinds(sources) {
 /* Read a note's text into the minimap's lines, once per text change.
    lines[i]: kind, indent and length in characters, and rows (how many strip
    rows line i fills). rowStart[i]: the row where line i starts;
-   rowStart[lines.length] is the total number of rows. headings: the line
-   and text of every heading, in order, for the hover label. */
+   rowStart[lines.length] is the total number of rows, every line shown
+   (NoteMinimaps.applyLayout gives hidden lines 0 rows). headings: the line
+   and text of every heading, in order, for the hover label. callouts: the
+   collapsible callouts, { start, end, fold } (header and last line, "+" or
+   "-"). commentLines: the lines of %% comments, which Reading view does
+   not show. */
 function parseMinimap(text) {
   const sources = text.split("\n");
   const kinds = minimapKinds(sources);
@@ -4085,7 +4175,58 @@ function parseMinimap(text) {
     if (kinds[index] === "heading") headings.push({ line: index, text: source.replace(MINIMAP_HEADING_MARKS, "") });
     return { kind: kinds[index], indent, length, rows };
   });
-  return { lines, rowStart, headings };
+  return { lines, rowStart, headings, callouts: minimapCallouts(sources, kinds), commentLines: minimapCommentLines(sources, kinds) };
+}
+
+/* The collapsible callouts: a top-level quote line "> [!type]+" or
+   "> [!type]-" and the quote lines right after it. Nested ones (> > [!x])
+   fold with their parent. */
+function minimapCallouts(sources, kinds) {
+  const callouts = [];
+  for (let start = 0; start < sources.length; start++) {
+    const match = kinds[start] === "quote" ? sources[start].match(MINIMAP_CALLOUT_START) : null;
+    if (!match) continue;
+    let end = start;
+    while (end + 1 < sources.length && kinds[end + 1] === "quote" && MINIMAP_TOP_QUOTE.test(sources[end + 1])) end++;
+    callouts.push({ start, end, fold: match[1] });
+    start = end;
+  }
+  return callouts;
+}
+
+/* The lines of %% comments outside code and frontmatter: a line that is
+   only %% opens or closes a block; a line that starts and ends with %% is
+   a comment by itself. */
+function minimapCommentLines(sources, kinds) {
+  const comment = [];
+  let inside = false;
+  sources.forEach((source, index) => {
+    if (kinds[index] === "code" || kinds[index] === "frontmatter") return;
+    const trimmed = source.trim();
+    const wholeLine = trimmed.length > 4 && trimmed.startsWith("%%") && trimmed.endsWith("%%");
+    if (inside || trimmed.startsWith("%%")) comment.push(index);
+    if (trimmed.startsWith("%%") && !wholeLine) inside = !inside;
+    if (inside && trimmed.endsWith("%%") && trimmed.length > 2 && !trimmed.startsWith("%%")) inside = false;
+  });
+  return comment;
+}
+
+/* rowStart (see parseMinimap) with the given lines hidden: each takes 0
+   rows, so the strip shows what the note shows */
+function minimapRowStart(lines, hidden) {
+  const rowStart = [0];
+  lines.forEach((line, index) => rowStart.push(rowStart[index] + (hidden.has(index) ? 0 : line.rows)));
+  return rowStart;
+}
+
+// The body lines of the collapsed callouts (its header stays); isCollapsed(callout) says which
+function collapsedCalloutLines(callouts, isCollapsed) {
+  const hidden = [];
+  for (const callout of callouts) {
+    if (!isCollapsed(callout)) continue;
+    for (let line = callout.start + 1; line <= callout.end; line++) hidden.push(line);
+  }
+  return hidden;
 }
 
 // The text of the last heading at or above a fractional line, or null above the first one
@@ -4121,21 +4262,24 @@ function lineAtRow(rowStart, row) {
       high = middle - 1;
     }
   }
-  return low + (clamped - rowStart[low]) / (rowStart[low + 1] - rowStart[low]);
+  // A hidden line has 0 rows (applyLayout): its position is its start
+  const span = rowStart[low + 1] - rowStart[low];
+  return span > 0 ? low + (clamped - rowStart[low]) / span : low;
 }
 
 const minimapTotalPx = (rowStart) => rowStart[rowStart.length - 1] * MINIMAP_ROW_PX;
 
-/* The frame's height (CSS px): the part of the note the tab shows
-   (visibleFraction = the scroller's clientHeight / scrollHeight) of the
-   strip's content, at least MINIMAP_FRAME_MIN_PX and at most the strip.
-   2026-12-02: the frame used to span exactly the strip rows of the
-   visible lines, so it grew and shrank with what was on screen (a figure
-   is one row but half the tab) and twitched a frame after a click, when
-   CodeMirror measured the lines it had only estimated. Now the height
-   changes only with the note, the mode or the tab's size (see draw). */
-function minimapFrameHeight(rowStart, visibleFraction, stripHeight) {
-  const height = clamp(visibleFraction, 0, 1) * minimapTotalPx(rowStart);
+/* The frame's height (CSS px): the strip rows of the lines on screen, from
+   line viewTop to line viewBottom, at least MINIMAP_FRAME_MIN_PX and at
+   most the strip. 2026-12-02: it follows what the screen shows (a
+   figure is one row, a page of text many), as the owner preferred; a hidden
+   line takes 0 rows (applyLayout), so a collapsed callout or a fold does
+   not stretch it; and it glides to a new height (draw), so a size change
+   never pops. (A constant height, the share of the note the tab shows,
+   was tried the same day and dropped: collapsed callouts and content that
+   changed height made it cover lines not on screen.) */
+function minimapFrameHeight(rowStart, viewTop, viewBottom, stripHeight) {
+  const height = (rowAtLine(rowStart, viewBottom) - rowAtLine(rowStart, viewTop)) * MINIMAP_ROW_PX;
   return Math.min(Math.max(height, MINIMAP_FRAME_MIN_PX), stripHeight);
 }
 
@@ -4254,9 +4398,34 @@ function editorHeightAtLine(cm, linePos) {
   return block.top + ((clamped - first) / (last - first + 1)) * block.height;
 }
 
-// Editing mode: the fractional source line at the top of the tab (exact, see above)
-function editorViewTop(cm) {
-  return editorLineAtHeight(cm, cm.scrollDOM.scrollTop - cm.contentDOM.offsetTop);
+// Editing mode: the fractional source lines at the top and bottom of the tab (exact, see above)
+function editorViewport(cm) {
+  const docTop = cm.scrollDOM.scrollTop - cm.contentDOM.offsetTop;
+  return {
+    top: editorLineAtHeight(cm, docTop),
+    bottom: editorLineAtHeight(cm, docTop + cm.scrollDOM.clientHeight),
+  };
+}
+
+/* Reading view: the fractional source line at height y of the scroller's
+   content, the way the renderer's getScroll walks its sections (1.15.1
+   app.js): topSpace counts as part of the first section, a hidden section
+   (folded under a heading, shown false) has no height, and a section's
+   lines share its height evenly. null before the sections are measured. */
+function readingLineAtHeight(renderer, y) {
+  const sections = renderer?.sections;
+  if (!Array.isArray(sections) || sections.length === 0) return null;
+  let line = 0;
+  let top = 0;
+  for (let index = 0; index < sections.length; index++) {
+    const section = sections[index];
+    if (!section.computed) return null;
+    const height = (section.shown ? section.height : 0) + (index === 0 ? renderer.topSpace || 0 : 0);
+    if (y < top + height) return line + ((y - top) / height) * section.lines;
+    line += section.lines;
+    top += height;
+  }
+  return line; // below the last section
 }
 
 /* Reading view: the renderer's getScroll, the fractional source line at
@@ -4276,28 +4445,23 @@ function previewViewTop(renderer, lineCount) {
 }
 
 /* Reading view between two exact reads (2026-12-02: the light side
-   of the "smooth to light" slider). getScroll walks the rendered sections
+   of the "Reading view tracking" slider). getScroll walks the rendered sections
    and measures the list items of the one at the top, every call; light
    mode calls it at most every few frames and, in between, moves the last
    exact line by the scroll since then, at the speed (source lines per px)
    measured between the last two exact reads. */
-function estimateReadingLine(sample, linesPerPx, scrollTop, lineCount) {
+function estimateTrackedLine(sample, linesPerPx, scrollTop, lineCount) {
   return clamp(sample.line + (scrollTop - sample.scrollTop) * linesPerPx, 0, lineCount);
 }
 
-/* The speed for estimateReadingLine from two exact reads, or null when
+/* The speed for estimateTrackedLine from two exact reads, or null when
    they cannot give one: the scroll moved less than a px, or the line did
    not move the same way (the page was rendered again in between) */
-function readingLinesPerPx(previous, line, scrollTop) {
+function trackedLinesPerPx(previous, line, scrollTop) {
   const moved = scrollTop - previous.scrollTop;
   if (Math.abs(moved) < 1) return null;
   const rate = (line - previous.line) / moved;
   return rate > 0 ? rate : null;
-}
-
-// The part of the note a scroller shows, 0 to 1 (1 when it does not scroll)
-function visibleFraction(scrollEl) {
-  return scrollEl.scrollHeight > 0 ? scrollEl.clientHeight / scrollEl.scrollHeight : 1;
 }
 
 /* Draw one source line on the strip, its first row at y = top (CSS px):
@@ -4446,7 +4610,9 @@ class NoteMinimaps {
          too, and getViewData() may still return the old note there until
          the Reading view's own set() runs (both 1.15.1 app.js).
        - the text cursor moved (selectionSet: one of the update's
-         transactions set the selection): move the cursor marker. */
+         transactions set the selection): move the cursor marker;
+       - a heading or a list folded or unfolded (foldedRanges returns a new
+         set): lay the strip out again (relayout). */
     plugin.registerEditorExtension(
       EditorView.updateListener.of((update) => {
         if (!this.enabled) return;
@@ -4456,9 +4622,11 @@ class NoteMinimaps {
           state.cmDoc = update.state.doc;
           if (replaced) {
             this.readText(state, update.state.doc.toString());
-          } else if (update.selectionSet) {
-            this.markChanged(view, false);
+            continue;
           }
+          if (update.selectionSet) this.markChanged(view, false);
+          // A heading or list folded or unfolded: a new set of folded ranges (foldedRanges)
+          if (foldedRanges && foldedRanges(update.state) !== foldedRanges(update.startState)) this.relayout(view);
         }
       })
     );
@@ -4544,7 +4712,9 @@ class NoteMinimaps {
       // One abort() removes every DOM listener below (MDN: addEventListener, option signal)
       abort: new AbortController(),
       resizeObserver: new win.ResizeObserver(() => this.markChanged(view, true)),
-      modeObserver: new win.MutationObserver(() => this.markChanged(view, false)),
+      modeObserver: new win.MutationObserver(() => this.onModeChange(view)),
+      // A callout, heading or list folded or unfolded in the note (see onFoldChange)
+      foldObserver: new win.MutationObserver((mutations) => this.onFoldChange(view, mutations)),
       // The content's inline paddings to give back; the strip's side gets its width
       padding: { start: view.contentEl.style.paddingInlineStart, end: view.contentEl.style.paddingInlineEnd },
       path: null, // the note whose lines are parsed
@@ -4554,13 +4724,16 @@ class NoteMinimaps {
       geometry: null, // the strip's offset and frame as last drawn; null without a frame
       paintedOffset: null, // the strip offset the canvas was painted around (see draw)
       size: null, // { top, width, height } of the strip in CSS px, measured on a repaint (measureSize)
-      readingSample: null, // Reading view's last exact top line: { time, line, scrollTop } (readingViewTop)
-      readingRate: null, // source lines per scrolled px between the last two exact reads, or null
+      // Reading view's last exact viewport: { time, top, bottom, scrollTop } (readingViewport)
+      trackSample: null,
+      trackRate: null, // source lines per scrolled px between the last two exact reads, or null
       settleTimer: null, // the exact read due once a light-mode scroll stops, or null
       cmDoc: cm?.state.doc ?? null, // the editor's document last seen, to spot a new note loaded (see the constructor)
-      frameHeight: null, // the frame's height in px (see minimapFrameHeight); null: measure on the next draw
-      frameMode: null, // the mode frameHeight was measured in
-      shownTop: null, // the frame's top in the strip's content as shown, gliding toward the top line (see glide)
+      // Callouts folded or unfolded by a click, as seen in the note: header line -> collapsed (see scanCallouts)
+      calloutFolds: new Map(),
+      hiddenKey: "", // the hidden lines the strip is laid out with, as text (see applyLayout)
+      shownTop: null, // the frame's top in the strip's content as shown, gliding toward the top line (see draw)
+      frameHeight: null, // the frame's height as shown, gliding toward the rows on screen (minimapFrameHeight)
       glideTime: null, // when the glide last moved (performance.now, ms)
       glideMode: null, // the mode the glide ran in; a switch jumps
       // While dragging: { grab, height, frameTop } (see onPointerDown); null otherwise
@@ -4585,6 +4758,13 @@ class NoteMinimaps {
     state.resizeObserver.observe(view.contentEl);
     state.resizeObserver.observe(stripEl);
     state.modeObserver.observe(view.containerEl, { attributes: true, attributeFilter: [MINIMAP_MODE_ATTRIBUTE] });
+    // Old values too, so a change can be tested for is-collapsed added or removed
+    state.foldObserver.observe(view.contentEl, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class"],
+      attributeOldValue: true,
+    });
 
     this.followed.set(view, state);
     this.readText(state);
@@ -4598,6 +4778,7 @@ class NoteMinimaps {
     state.abort.abort();
     state.resizeObserver.disconnect();
     state.modeObserver.disconnect();
+    state.foldObserver.disconnect();
     state.stripEl.remove();
     state.labelEl.remove();
     state.buttonEl.remove();
@@ -4661,6 +4842,10 @@ class NoteMinimaps {
     state.path = path;
     state.text = text;
     state.parsed = parseMinimap(text);
+    if (otherNote) state.calloutFolds.clear(); // those were another note's callouts
+    state.hiddenKey = ""; // the new parse shows every line: lay it out again
+    this.scanCallouts(state, this.modeOf(state));
+    this.applyLayout(state);
     const fileHasText = (state.view.file?.stat?.size ?? 0) > 0;
     if (text === "" && fileHasText && state.emptyReads < MINIMAP_EMPTY_READ_RETRIES) {
       state.emptyReads++;
@@ -4705,40 +4890,206 @@ class NoteMinimaps {
     return null;
   }
 
+  /* Lay the strip out as the note shows now: the lines the mode hides
+     (hiddenLines) take 0 rows (2026-12-02: with collapsed callouts
+     the frame covered lines that were not on screen). Returns true when
+     the layout changed; the caller then repaints. */
+  applyLayout(state) {
+    const mode = this.modeOf(state);
+    const hidden = this.hiddenLines(state, mode);
+    const key = [...hidden].sort((a, b) => a - b).join(",");
+    if (key === state.hiddenKey) return false;
+    state.hiddenKey = key;
+    state.parsed.rowStart = minimapRowStart(state.parsed.lines, hidden);
+    return true;
+  }
+
+  /* The source lines the note does not show in this mode:
+     - Reading view: the body of a collapsed callout, the sections under a
+       folded heading (shown false), and %% comments;
+     - Live Preview: the body of a collapsed callout and the editor's folds
+       (headings and lists);
+     - Source mode: the editor's folds only (callouts are plain text). */
+  hiddenLines(state, mode) {
+    const hidden = new Set();
+    const add = (lines) => lines.forEach((line) => hidden.add(line));
+    const { parsed } = state;
+    if (mode === "preview" || this.isLivePreview(state, mode)) {
+      add(collapsedCalloutLines(parsed.callouts, (callout) => this.calloutCollapsed(state, callout)));
+    }
+    if (mode === "preview") {
+      add(parsed.commentLines);
+      add(this.readingHiddenSectionLines(state));
+    }
+    if (mode === "source") add(this.editorFoldedLines(state));
+    return hidden;
+  }
+
+  // Live Preview, not plain Source mode: CodeMirror's container has is-live-preview (1.15.1 app.css)
+  isLivePreview(state, mode) {
+    return mode === "source" && !!state.cm.dom.closest(".markdown-source-view")?.classList.contains("is-live-preview");
+  }
+
+  /* Whether a callout is collapsed: as last seen in the note (scanCallouts),
+     else as its source says ("-" starts collapsed). A callout not drawn yet
+     (Reading view and the editor draw only near the screen) has the state
+     it will be drawn with. */
+  calloutCollapsed(state, callout) {
+    return state.calloutFolds.get(callout.start) ?? callout.fold === "-";
+  }
+
+  /* Read the collapsed state of the callouts the note shows now: the
+     .callout elements with data-callout-fold, collapsed with is-collapsed
+     (1.15.1 app.js), each matched to its header line (calloutLine). */
+  scanCallouts(state, mode) {
+    const containerEl = mode === "preview" ? state.previewEl : state.cm?.contentDOM;
+    if (!containerEl) return;
+    for (const calloutEl of containerEl.querySelectorAll(".callout[data-callout-fold]")) {
+      const line = this.calloutLine(state, mode, calloutEl);
+      if (line !== null) state.calloutFolds.set(line, calloutEl.classList.contains("is-collapsed"));
+    }
+  }
+
+  /* The header line of a drawn callout, or null (a nested one: it folds
+     with its parent). Reading view: the renderer's section that holds it
+     directly, its first line counted over the sections before it (as
+     getScroll counts). Live Preview: CodeMirror's position of the element
+     (EditorView.posAtDOM). */
+  calloutLine(state, mode, calloutEl) {
+    let line = null;
+    if (mode === "preview") {
+      let start = 0;
+      for (const section of state.renderer?.sections ?? []) {
+        if (section.el === calloutEl.parentElement) {
+          line = start;
+          break;
+        }
+        start += section.lines;
+      }
+    } else {
+      try {
+        line = state.cm.state.doc.lineAt(state.cm.posAtDOM(calloutEl)).number - 1;
+      } catch (error) {
+        return null; // an element CodeMirror does not map
+      }
+    }
+    // Only the header of a top-level collapsible callout
+    return state.parsed.callouts.some((callout) => callout.start === line) ? line : null;
+  }
+
+  // Reading view: the lines of the sections a folded heading hides (shown false, 1.15.1 app.js)
+  readingHiddenSectionLines(state) {
+    const lines = [];
+    let start = 0;
+    for (const section of state.renderer?.sections ?? []) {
+      if (section.shown === false) for (let line = start; line < start + section.lines; line++) lines.push(line);
+      start += section.lines;
+    }
+    return lines;
+  }
+
+  /* The editor's folded lines: each folded range (foldedRanges) starts at
+     the end of the line that stays (a heading, a list item) and hides the
+     lines after it up to its end */
+  editorFoldedLines(state) {
+    if (!foldedRanges || !state.cm) return [];
+    const lines = [];
+    const doc = state.cm.state.doc;
+    foldedRanges(state.cm.state).between(0, doc.length, (from, to) => {
+      const first = doc.lineAt(from).number; // 1-based number of the kept line = 0-based index of the next
+      const last = doc.lineAt(to).number - 1;
+      for (let line = first; line <= last; line++) lines.push(line);
+    });
+    return lines;
+  }
+
+  // Something in the note folded or unfolded: read the callouts again, lay the strip out again
+  relayout(view) {
+    const state = this.followed.get(view);
+    if (!state?.parsed) return;
+    const mode = this.modeOf(state);
+    this.scanCallouts(state, mode);
+    if (this.applyLayout(state)) this.markChanged(view, true);
+  }
+
+  /* A class changed in the note: lay out again only when is-collapsed came
+     or went (a callout, a heading or a list folded in the note), not for
+     the many other class changes of the editor */
+  onFoldChange(view, mutations) {
+    const folded = mutations.some((mutation) => {
+      const was = (mutation.oldValue ?? "").split(" ").includes("is-collapsed");
+      return was !== mutation.target.classList?.contains("is-collapsed");
+    });
+    if (!folded) return;
+    this.relayout(view);
+    // Reading view may mark the sections a heading hides (shown) after the class: look once more on the next frame
+    const state = this.followed.get(view);
+    state?.win.requestAnimationFrame(() => this.relayout(view));
+  }
+
+  /* The mode changed (data-mode): each mode draws its own callouts with
+     their default state, so the states seen in the other one are dropped */
+  onModeChange(view) {
+    const state = this.followed.get(view);
+    if (!state) return;
+    state.calloutFolds.clear();
+    this.relayout(view);
+    this.markChanged(view, false);
+  }
+
   // The element that scrolls the note in this mode
   scrollerOf(state, mode) {
     return mode === "source" ? state.cm.scrollDOM : state.previewEl;
   }
 
-  // The fractional source line at the top of the tab, or null; exact: no estimate (a new text or size)
-  viewTopOf(state, mode, exact) {
-    if (mode === "source") return editorViewTop(state.cm);
-    if (mode === "preview") return this.readingViewTop(state, exact);
+  // The fractional source lines at the top and bottom of the tab, or null; exact: no estimate (a new text or size)
+  viewportOf(state, mode, exact) {
+    if (mode === "source") return editorViewport(state.cm);
+    if (mode === "preview") return this.readingViewport(state, exact);
     return null;
   }
 
-  /* Reading view's top line, read exactly at most once per interval set by
-     the "smooth to light" slider (0%: every frame; 100%:
-     MINIMAP_READING_MAX_INTERVAL_MS) and estimated in between
-     (estimateReadingLine). An estimate also books one exact read for when
-     the scroll stops, so the frame never rests on an estimate. */
-  readingViewTop(state, exact) {
+  /* Reading view's lines at the top and bottom of the tab, read exactly at
+     most once per interval set by the "Reading view tracking" slider (0%:
+     every frame; 100%: MINIMAP_TRACKING_MAX_INTERVAL_MS) and estimated in
+     between (estimateTrackedLine moves the top; the bottom keeps its
+     distance from it). An estimate also books one exact read for when the
+     scroll stops, so the frame never rests on an estimate. Editing mode
+     needs none of this: CodeMirror keeps its line heights in memory, so its
+     exact read costs next to nothing (2026-12-02: the slider stays
+     for Reading view only). */
+  readingViewport(state, exact) {
     const lineCount = state.parsed.lines.length;
-    const scrollTop = state.previewEl.scrollTop;
+    const { scrollTop, scrollHeight } = state.previewEl;
     const now = state.win.performance.now();
-    const intervalMs = (this.plugin.settings.minimapReadingLightness / 100) * MINIMAP_READING_MAX_INTERVAL_MS;
-    const last = state.readingSample;
+    const intervalMs = (this.plugin.settings.minimapTrackingLightness / 100) * MINIMAP_TRACKING_MAX_INTERVAL_MS;
+    const last = state.trackSample;
     if (exact || !last || now - last.time >= intervalMs) {
-      const line = previewViewTop(state.renderer, lineCount);
-      if (line === null) return null;
-      if (last) state.readingRate = readingLinesPerPx(last, line, scrollTop) ?? state.readingRate;
-      state.readingSample = { time: now, line, scrollTop };
-      return line;
+      const viewport = this.readingExactViewport(state);
+      if (!viewport) return null;
+      if (last) state.trackRate = trackedLinesPerPx(last, viewport.top, scrollTop) ?? state.trackRate;
+      state.trackSample = { time: now, line: viewport.top, span: viewport.bottom - viewport.top, scrollTop };
+      return viewport;
     }
     this.settleLater(state, intervalMs);
     // No speed measured yet: the note's average (source lines per px of its whole height)
-    const fallbackRate = state.previewEl.scrollHeight > 0 ? lineCount / state.previewEl.scrollHeight : 0;
-    return estimateReadingLine(last, state.readingRate ?? fallbackRate, scrollTop, lineCount);
+    const fallbackRate = scrollHeight > 0 ? lineCount / scrollHeight : 0;
+    const top = estimateTrackedLine(last, state.trackRate ?? fallbackRate, scrollTop, lineCount);
+    return { top, bottom: Math.min(top + last.span, lineCount) };
+  }
+
+  /* Reading view's exact top and bottom lines, or null before the renderer
+     can tell. The bottom: from the sections (readingLineAtHeight), or the
+     top plus the share of the note the tab shows when they are not
+     measured yet. */
+  readingExactViewport(state) {
+    const lineCount = state.parsed.lines.length;
+    const { scrollTop, clientHeight, scrollHeight } = state.previewEl;
+    const top = previewViewTop(state.renderer, lineCount);
+    if (top === null) return null;
+    const measuredBottom = readingLineAtHeight(state.renderer, scrollTop + clientHeight);
+    const bottom = measuredBottom ?? top + (scrollHeight > 0 ? (clientHeight / scrollHeight) * lineCount : 0);
+    return { top, bottom };
   }
 
   // Draw once more after intervalMs without a new estimate: that draw reads the line exactly
@@ -4762,18 +5113,24 @@ class NoteMinimaps {
     const { width, height } = state.size;
 
     const mode = this.modeOf(state);
-    const viewTop = this.viewTopOf(state, mode, repaint);
+    const viewport = this.viewportOf(state, mode, repaint);
     const { rowStart } = state.parsed;
-    this.measureFrameHeight(state, mode, repaint, height);
-    const hasView = viewTop !== null;
+    const hasView = viewport !== null;
     // While dragging, the frame sits where the pointer holds it (see dragGeometry)
     const dragged = state.drag && hasView ? dragGeometry(rowStart, state.drag.frameTop, state.drag.height, height) : null;
-    const targetTop = rowAtLine(rowStart, viewTop ?? 0) * MINIMAP_ROW_PX;
-    const shownTop = this.glide(state, targetTop, repaint || mode !== state.glideMode || !!dragged);
+    const targetTop = rowAtLine(rowStart, viewport?.top ?? 0) * MINIMAP_ROW_PX;
+    const targetHeight = minimapFrameHeight(rowStart, viewport?.top ?? 0, viewport?.bottom ?? 0, height);
+    const modeChanged = mode !== state.glideMode;
+    this.glide(state, targetTop, targetHeight, {
+      // The top jumps on a new text or size, a mode switch, a drag; the height only on a mode switch
+      jumpTop: repaint || modeChanged || !!dragged,
+      jumpHeight: modeChanged,
+      holdHeight: !!dragged, // under the pointer the frame keeps the size it was grabbed with
+    });
     state.glideMode = mode;
     // The glide goes on from where the pointer left the frame, so a release does not move it
     if (dragged) state.shownTop = dragged.top + dragged.offset;
-    const measured = minimapGeometryAt(rowStart, shownTop, state.frameHeight ?? MINIMAP_FRAME_MIN_PX, height);
+    const measured = minimapGeometryAt(rowStart, state.shownTop, state.frameHeight, height);
     const geometry = dragged ?? measured;
     state.geometry = hasView ? geometry : null;
     frameEl.style.display = hasView ? "" : "none";
@@ -4813,36 +5170,19 @@ class NoteMinimaps {
     state.size = width && height ? { top: contentEl.offsetTop, width, height } : null;
   }
 
-  /* Move the frame's shown top one glide step toward target (both in the
-     strip's content, CSS px) and return it; while it has not arrived, ask
-     for the next frame. jump: go straight there (a new text or size, a
-     mode switch, a drag), as on the first draw. */
-  glide(state, target, jump) {
+  /* One glide step of the frame's shown top and height toward their
+     targets (CSS px, see glideStep); while either has not arrived, ask for
+     the next frame. jumpTop, jumpHeight: go straight there (as on the first
+     draw); holdHeight: keep the height (while dragging). */
+  glide(state, targetTop, targetHeight, { jumpTop, jumpHeight, holdHeight }) {
     const now = state.win.performance.now();
     const elapsed = state.glideTime === null ? 0 : now - state.glideTime;
     state.glideTime = now;
-    if (jump || state.shownTop === null) {
-      state.shownTop = target;
-    } else {
-      state.shownTop = glideStep(state.shownTop, target, elapsed);
-    }
-    if (state.shownTop !== target) this.markChanged(state.view, false);
-    return state.shownTop;
-  }
-
-  /* The frame's height, measured again only when the note, a size or the
-     theme changed (repaint), or the mode changed; never while dragging, so
-     the frame keeps its size under the pointer. The Reading view's scroll
-     height is reliable only once its renderer has measured its sections
-     (getScroll returns a line): until then the height is used but measured
-     again on the next draw. */
-  measureFrameHeight(state, mode, repaint, stripHeight) {
-    if (!mode || state.drag) return;
-    if (!repaint && state.frameHeight !== null && state.frameMode === mode) return;
-    const scrollEl = this.scrollerOf(state, mode);
-    state.frameHeight = minimapFrameHeight(state.parsed.rowStart, visibleFraction(scrollEl), stripHeight);
-    const settled = mode !== "preview" || rendererTopLine(state.renderer) !== null;
-    state.frameMode = settled ? mode : null;
+    const step = (shown, target, jump) => (jump || shown === null ? target : glideStep(shown, target, elapsed));
+    state.shownTop = step(state.shownTop, targetTop, jumpTop);
+    if (!holdHeight) state.frameHeight = step(state.frameHeight, targetHeight, jumpHeight);
+    const moving = state.shownTop !== targetTop || (!holdHeight && state.frameHeight !== targetHeight);
+    if (moving) this.markChanged(state.view, false);
   }
 
   /* Editing mode: a bar over the rows of the text cursor's line
@@ -4892,6 +5232,7 @@ class NoteMinimaps {
     // Only the lines on the strip: from the one at its top edge to the last one starting above its bottom
     const firstLine = Math.floor(lineAtRow(rowStart, offset / MINIMAP_ROW_PX));
     for (let index = firstLine; index < lines.length && rowStart[index] < bottomRow; index++) {
+      if (rowStart[index + 1] === rowStart[index]) continue; // a hidden line (applyLayout) has no rows to draw
       paintMinimapLine(context, lines[index], rowStart[index] * MINIMAP_ROW_PX - offset, width, charPx, colors, opacity);
     }
   }
@@ -4925,7 +5266,8 @@ class NoteMinimaps {
       }
       // The line is known exactly here: light mode estimates from it, not from the line before the jump
       if (applied) {
-        state.readingSample = { time: state.win.performance.now(), line: linePos, scrollTop: state.previewEl.scrollTop };
+        const span = state.trackSample?.span ?? 0; // the bottom keeps its last distance from the top
+        state.trackSample = { time: state.win.performance.now(), line: linePos, span, scrollTop: state.previewEl.scrollTop };
       }
     }
   }
