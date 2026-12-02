@@ -155,9 +155,11 @@
    The pure functions have gjs tests in the repository,
    interface-tweaks/tests/ (not tracked there):
    tests/run_tests.sh [main.js] runs them, on this copy before an export.
-   Every commit the owner asks for raises the minor version in manifest.json,
-   in "version" and at the end of "description" (2.8.0 -> 2.9.0), and
-   starts its message with it (2026-12-02). */
+   Every commit the owner asks for raises the version in manifest.json, in
+   "version" and at the end of "description", and starts its message with
+   it (2026-12-02): the minor number when the commit adds or changes
+   a feature (2.9.0 -> 2.10.0), only the patch number when it holds fixes
+   alone (2.10.0 -> 2.10.1). */
 const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField } = require("obsidian");
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration, EditorView } = require("@codemirror/view");
@@ -4125,6 +4127,22 @@ const MINIMAP_COLOR_VARIABLES = [
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
+/* Set one inline style only when it differs from the last value set here.
+   Compared with that remembered value, not with el.style: the browser may
+   store a value in another form (a long decimal rounded), which would
+   look changed every time. Weak, so a removed element is not kept. */
+const lastStyles = new WeakMap(); // element -> { property: value }
+function setStyle(el, property, value) {
+  let styles = lastStyles.get(el);
+  if (!styles) {
+    styles = {};
+    lastStyles.set(el, styles);
+  }
+  if (styles[property] === value) return;
+  styles[property] = value;
+  el.style[property] = value;
+}
+
 /* The kind of every source line: a key of MINIMAP_LINE_LOOK, or "blank".
    Fences toggle code blocks (CODE_FENCE, as in scanExercises); a --- on the
    first line opens the frontmatter, the next --- closes it. */
@@ -4724,6 +4742,7 @@ class NoteMinimaps {
       geometry: null, // the strip's offset and frame as last drawn; null without a frame
       paintedOffset: null, // the strip offset the canvas was painted around (see draw)
       size: null, // { top, width, height } of the strip in CSS px, measured on a repaint (measureSize)
+      stripClientTop: null, // the strip's top in the window (getBoundingClientRect), or null: measure on use (stripY)
       // Reading view's last exact viewport: { time, top, bottom, scrollTop } (readingViewport)
       trackSample: null,
       trackRate: null, // source lines per scrolled px between the last two exact reads, or null
@@ -5133,10 +5152,14 @@ class NoteMinimaps {
     const measured = minimapGeometryAt(rowStart, state.shownTop, state.frameHeight, height);
     const geometry = dragged ?? measured;
     state.geometry = hasView ? geometry : null;
-    frameEl.style.display = hasView ? "" : "none";
-    // A transform, not top: it moves by fractions of a px without a new layout (the CSS gives the frame its own layer)
-    frameEl.style.transform = `translateY(${geometry.top}px)`;
-    frameEl.style.height = `${geometry.height}px`;
+    /* Each style written only when it changed: a write, even of the same
+       value, makes the browser check the frame's style again, and this
+       runs every frame of a scroll. A transform, not top: it moves by
+       fractions of a px without a new layout (the CSS gives the frame its
+       own layer). */
+    setStyle(frameEl, "display", hasView ? "" : "none");
+    setStyle(frameEl, "transform", `translateY(${geometry.top}px)`);
+    setStyle(frameEl, "height", `${geometry.height}px`);
 
     /* The canvas holds the strip's content from paintedOffset - margin to
        paintedOffset + height + margin. It is painted again only when asked,
@@ -5151,8 +5174,7 @@ class NoteMinimaps {
       state.paintedOffset = placement.paintAt;
       this.paint(state, width, canvasHeight, placement.paintAt - MINIMAP_PAINT_MARGIN_PX);
     }
-    const transform = `translateY(${placement.shift}px)`;
-    if (canvasEl.style.transform !== transform) canvasEl.style.transform = transform;
+    setStyle(canvasEl, "transform", `translateY(${placement.shift}px)`);
     this.placeCursor(state, mode, state.paintedOffset - placement.shift);
   }
 
@@ -5168,6 +5190,7 @@ class NoteMinimaps {
     const width = state.stripEl.clientWidth;
     // A tab in the background measures 0: measured again on the next draw
     state.size = width && height ? { top: contentEl.offsetTop, width, height } : null;
+    state.stripClientTop = null; // its place in the window too: measured again on the next pointer event (stripY)
   }
 
   /* One glide step of the frame's shown top and height toward their
@@ -5194,12 +5217,13 @@ class NoteMinimaps {
     const { rowStart } = state.parsed;
     const line = mode === "source" ? cm.state.doc.lineAt(cm.state.selection.main.head).number - 1 : -1;
     if (line < 0 || line >= rowStart.length - 1) {
-      cursorEl.style.display = "none";
+      setStyle(cursorEl, "display", "none");
       return;
     }
-    cursorEl.style.display = "";
-    cursorEl.style.top = `${rowStart[line] * MINIMAP_ROW_PX - offset}px`;
-    cursorEl.style.height = `${(rowStart[line + 1] - rowStart[line]) * MINIMAP_ROW_PX}px`;
+    // Runs every frame of a scroll: each style written only when it changed (setStyle)
+    setStyle(cursorEl, "display", "");
+    setStyle(cursorEl, "top", `${rowStart[line] * MINIMAP_ROW_PX - offset}px`);
+    setStyle(cursorEl, "height", `${(rowStart[line + 1] - rowStart[line]) * MINIMAP_ROW_PX}px`);
   }
 
   // The canvas is sized in device pixels, so it is sharp on a HiDPI screen (MDN: Window.devicePixelRatio)
@@ -5272,9 +5296,15 @@ class NoteMinimaps {
     }
   }
 
-  // The pointer's height on the strip, in CSS px from its top
-  stripY(state, event) {
-    return event.clientY - state.stripEl.getBoundingClientRect().top;
+  /* The pointer's height on the strip, in CSS px from its top. The strip's
+     place in the window is measured on the first pointer event after the
+     sizes (measureSize, on a resize or a new text) and reused on every
+     pointer move after it, which then needs no layout read; a press
+     (fresh) measures it again, so a click or a drag is exact even after
+     the pane moved without changing size. */
+  stripY(state, event, fresh = false) {
+    if (fresh || state.stripClientTop === null) state.stripClientTop = state.stripEl.getBoundingClientRect().top;
+    return event.clientY - state.stripClientTop;
   }
 
   /* Press on the frame: start dragging it from where it was grabbed. Press
@@ -5288,7 +5318,7 @@ class NoteMinimaps {
   onPointerDown(state, event) {
     if (event.button !== 0 || !state.geometry) return;
     event.preventDefault(); // no text selection, no focus taken from the editor
-    const y = this.stripY(state, event);
+    const y = this.stripY(state, event, true);
     const { top, height } = state.geometry;
     const onFrame = y >= top && y <= top + height;
     const grab = onFrame ? y - top : height / 2;
