@@ -154,7 +154,7 @@
    "ReferenceError: require is not defined" means the syntax is fine. */
 const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField } = require("obsidian");
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
-const { ViewPlugin, Decoration } = require("@codemirror/view");
+const { ViewPlugin, Decoration, EditorView } = require("@codemirror/view");
 const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
 
 const KEEP_ALL = 1e7; // px: larger than any note, so nothing is detached
@@ -576,6 +576,18 @@ const CSS_WORD_COUNT_DETAILS = () => `
 .status-bar-item.plugin-word-count .status-bar-item-segment:nth-child(2) {
   display: none;
 }
+
+/* The counts tooltip (WordCountDetails.styleTooltip): lines left-aligned,
+   block titles bold in the accent colour. No extra spacing: Obsidian
+   places the tooltip by its size before these lines replace its text. */
+.tooltip.interface-tweaks-word-count-tooltip {
+  text-align: left;
+}
+
+.interface-tweaks-word-count-title {
+  font-weight: var(--font-bold);
+  color: var(--text-accent);
+}
 `;
 
 const CSS_GIT_MENU = () =>
@@ -696,12 +708,73 @@ const CSS_NOTE_MINIMAP = (settings) => {
 
 .interface-tweaks-minimap-frame {
   position: absolute;
+  top: 0; /* moved by transform: translateY (NoteMinimaps.draw) */
   left: 0;
   right: 0;
+  will-change: transform; /* its own layer, so a move repaints nothing else */
+  /* 2026-12-02: the frame moved in steps on a fast scroll while the
+     note scrolled smoothly. The note scrolls off the main thread; the
+     frame's position is set on it (draw), late and unevenly while
+     CodeMirror draws new lines there. A transition of transform on an
+     element with its own layer can be run off the main thread (MDN, "CSS
+     and JavaScript animation performance"), so it carries the frame on
+     between two updates. Linear: the glide already eases (glideStep). */
+  transition: transform ${MINIMAP_FRAME_TRANSITION_MS}ms linear;
   box-sizing: border-box;
   pointer-events: none;
   opacity: ${look.opacity};
   ${viewportFrameRules(look)}
+}
+
+.interface-tweaks-minimap {
+  cursor: pointer;
+}
+
+.interface-tweaks-minimap.interface-tweaks-minimap-over-frame {
+  cursor: grab;
+}
+
+.interface-tweaks-minimap.interface-tweaks-minimap-dragging {
+  cursor: grabbing;
+}
+
+/* While dragging, the frame stays exactly under the pointer */
+.interface-tweaks-minimap-dragging .interface-tweaks-minimap-frame {
+  transition: none;
+}
+
+.interface-tweaks-minimap-cursor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  min-height: 2px;
+  pointer-events: none;
+  background-color: var(--text-accent);
+  opacity: 0.35;
+}
+
+.interface-tweaks-minimap-label {
+  display: none;
+  position: absolute;
+  ${right ? "right" : "left"}: calc(${settings.minimapWidth}px + var(--size-4-2));
+  transform: translateY(-50%);
+  max-width: 40%;
+  padding: var(--size-4-1) var(--size-4-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-normal);
+  background-color: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  box-shadow: var(--shadow-s);
+  pointer-events: none;
+  z-index: var(--layer-tooltip);
+}
+
+.interface-tweaks-minimap-label.interface-tweaks-minimap-label-shown {
+  display: block;
 }
 `;
 };
@@ -1060,6 +1133,16 @@ const GROUPS = [
         css: hide(".workspace-drawer-vault-actions > .clickable-icon:first-child"),
       },
       {
+        // CSS only: the folders stay on disk, so image embeds and links keep working (2026-12-01).
+        // data-path is the folder's vault path: "img" at the root, "<parent>/img" anywhere below.
+        key: "hideImgFolders",
+        name: "Hide img folders",
+        desc: "Every folder named img, at any depth, disappears from the file explorer; the images inside still show in notes.",
+        css: hide(
+          '.nav-folder:has(> .nav-folder-title[data-path="img"]), .nav-folder:has(> .nav-folder-title[data-path$="/img"])'
+        ),
+      },
+      {
         key: "ribbonSettingsButton",
         name: "Settings button in the ribbon",
         desc: "A sliders icon in the left ribbon that opens these settings.",
@@ -1149,7 +1232,7 @@ const GROUPS = [
       {
         key: "wordCountDetails",
         name: "Character count on hover",
-        desc: "Hides the character count next to the word count; hovering the word count shows it, with the characters, lines and paragraphs of the note or the selection in its source text.",
+        desc: "Hides the character count next to the word count; hovering the word count shows the words, characters, lines and paragraphs of the note or the selection in Reading view and in Source view, and the note's figures and links.",
         requires: [WORD_COUNT_CORE],
         css: CSS_WORD_COUNT_DETAILS,
       },
@@ -2370,7 +2453,8 @@ class FontSizeButton {
     // Obsidian removes a status bar item by itself when the plugin unloads
     this.buttonEl = plugin.addStatusBarItem();
     this.buttonEl.classList.add("mod-clickable", "interface-tweaks-font-button");
-    this.buttonEl.setAttribute("aria-label", "Font size");
+    // Above the button, as Obsidian's own status bar items (1.15.1 app.js); the default, below, leaves the window
+    setTooltip(this.buttonEl, "Font size", { placement: "top" });
     this.buttonEl.addEventListener("click", () => this.toggle());
     // Lucide icon shipped with Obsidian 1.15.0: a large A next to a small a
     setIcon(this.buttonEl.createSpan(), FONT_SIZE_ICON);
@@ -2553,7 +2637,7 @@ class ZoomButton {
     // Obsidian removes a status bar item by itself when the plugin unloads
     this.buttonEl = plugin.addStatusBarItem();
     this.buttonEl.classList.add("mod-clickable", "interface-tweaks-zoom-button");
-    this.buttonEl.setAttribute("aria-label", "Zoom");
+    setTooltip(this.buttonEl, "Zoom", { placement: "top" }); // above, as for the font size button
     this.buttonEl.style.display = "none";
     this.buttonEl.addEventListener("click", () => this.toggle());
     setIcon(this.buttonEl.createSpan(), ZOOM_ICON);
@@ -2852,28 +2936,74 @@ class ZoomButton {
 
 const GIT_COMMAND_PREFIX = `${GIT_PLUGIN.id}:`;
 const WORD_COUNT_ITEM = ".status-bar-item.plugin-word-count"; // core plugin item: "plugin-" + its id (1.15.1 app.js)
-const WORD_COUNT_TOOLTIP_DELAY_MS = 1000; // hover time before the tooltip shows (2026-12-01); setTooltip stores it in data-tooltip-delay
+// Hover time before the tooltip shows (2026-12-01); setTooltip stores it in data-tooltip-delay
+const WORD_COUNT_TOOLTIP_DELAY_MS = 1000;
+const WORD_COUNT_TOOLTIP_CLASS = "interface-tweaks-word-count-tooltip"; // on the counts tooltip, styled by CSS_WORD_COUNT_DETAILS
+const WORD_COUNT_TITLE_CLASS = "interface-tweaks-word-count-title"; // a block title line in it
 // What setTooltip writes on an element: text, side, delay (Obsidian tooltips, 1.15.1 app.js)
 const TOOLTIP_ATTRIBUTES = ["aria-label", "data-tooltip-position", "data-tooltip-delay"];
+// Obsidian's image file types (1.15.1 app.js): an embed of one of these is a figure
+const IMAGE_EXTENSIONS = new Set(["bmp", "png", "jpg", "jpeg", "gif", "svg", "webp", "avif"]);
+/* A link to a web address: [text](https://...) not preceded by ! (that is
+   an image embed), or <https://...>. Internal links come from the metadata
+   cache instead. */
+const EXTERNAL_LINK = /(?<!!)\[[^\]]*\]\(\s*https?:\/\/[^)]*\)|<https?:\/\/[^>\s]+>/gi;
 
-/* Counts of a note's source text for the word count tooltip. Obsidian's own
-   word and character counts (shown first) skip some Markdown; these count
-   the raw text, so they are labelled as such. */
+// "1 figure", "3 figures"
+const countOf = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/* Counts of a note's raw text (Source view), or of the selection. A word:
+   a run of characters between whitespace. A paragraph: a run of non-blank
+   lines between blank lines. */
 function sourceTextCounts(text) {
+  const trimmed = text.trim();
   return {
+    words: trimmed === "" ? 0 : trimmed.split(/\s+/).length,
     characters: text.length,
     lines: text === "" ? 0 : text.split("\n").length,
-    // A paragraph: a run of non-blank lines between blank lines
     paragraphs: text.split(/\n\s*\n/).filter((block) => block.trim() !== "").length,
   };
+}
+
+/* What Reading view shows of source lines first to last (0-based, both
+   included): the lines with text, leaving out the frontmatter, blank lines
+   and the fences of code blocks; and the web links outside code blocks. */
+function readingLineCounts(text, frontmatterEnd, first, last) {
+  const sources = text.split("\n");
+  let lines = 0;
+  let externalLinks = 0;
+  let inCode = false;
+  for (let index = 0; index < sources.length; index++) {
+    const source = sources[index];
+    const isFence = CODE_FENCE.test(source);
+    if (isFence) inCode = !inCode; // tracked from the top, so a selection inside a code block knows it
+    if (index < first || index > last || index <= frontmatterEnd) continue;
+    if (isFence || source.trim() === "") continue;
+    lines++;
+    if (!inCode) externalLinks += (source.match(EXTERNAL_LINK) ?? []).length;
+  }
+  return { lines, externalLinks };
+}
+
+/* The note's figures (embeds of an image file) and links: internal ones
+   from the metadata cache (links outside the frontmatter, so not moc),
+   web links from the text. */
+function noteTotals(cache, text) {
+  const linkTarget = (link) => link.split(/[#|]/)[0];
+  const extension = (path) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  const figures = (cache?.embeds ?? []).filter((embed) => IMAGE_EXTENSIONS.has(extension(linkTarget(embed.link))));
+  const frontmatterEnd = cache?.frontmatterPosition?.end.line ?? -1;
+  const external = readingLineCounts(text, frontmatterEnd, 0, Infinity).externalLinks;
+  const internal = (cache?.links ?? []).length;
+  return { figures: figures.length, internal, external };
 }
 
 /* Character count on hover (2026-12-01). The CSS above hides the
    character segment; this sets the word count item's tooltip each time the
    pointer comes over it, so the numbers are current. The listener is on the
    document in the capture phase: it runs before Obsidian's own tooltip
-   handler reads the tooltip text. The text is the selection's when there is
-   one, as Obsidian's counts are. */
+   handler reads the tooltip text. The counts are listed
+   at WordCountDetails.tooltipText (2026-12-02). */
 /* Keep the Editing Toolbar when the window loses focus (2026-12-01).
    The Editing Toolbar plugin listens to the main window's blur and sets
    display: none on every .editingToolbarModalBar and .editingToolbarPopoverBar
@@ -2950,6 +3080,14 @@ class WordCountDetails {
   constructor(plugin) {
     this.plugin = plugin;
     this.abort = null; // AbortController of the listener while on
+    /* Styling the tooltip (2026-12-02: titles easier to spot). Its
+       text is plain (setText, 1.15.1 app.js), so lines cannot be styled by
+       CSS alone. Obsidian adds the tooltip to document.body, or sets new
+       text in the one already shown; both are childList changes, which
+       these observers see as a microtask, before the next paint. */
+    this.bodyObserver = new MutationObserver((mutations) => this.onBodyChange(mutations));
+    this.tooltipObserver = new MutationObserver(() => this.styleTooltip(this.tooltipEl));
+    this.tooltipEl = null; // the counts tooltip being watched
   }
 
   setEnabled(enabled) {
@@ -2959,39 +3097,118 @@ class WordCountDetails {
         capture: true,
         signal: this.abort.signal,
       });
+      // Only body's own children: the tooltip is one of them (not subtree, which would see every change in the app)
+      this.bodyObserver.observe(document.body, { childList: true });
     } else if (!enabled && this.abort) {
       this.abort.abort();
       this.abort = null;
+      this.bodyObserver.disconnect();
+      this.tooltipObserver.disconnect();
+      this.tooltipEl = null;
       const itemEl = document.querySelector(WORD_COUNT_ITEM);
       // Take back the tooltip setTooltip wrote
       if (itemEl) {
-        for (const attribute of TOOLTIP_ATTRIBUTES) itemEl.removeAttribute(attribute);
+        for (const attribute of [...TOOLTIP_ATTRIBUTES, "data-tooltip-classes"]) itemEl.removeAttribute(attribute);
       }
     }
   }
 
   onMouseOver(event) {
     const itemEl = event.target instanceof Element ? event.target.closest(WORD_COUNT_ITEM) : null;
-    if (itemEl) setTooltip(itemEl, this.tooltipText(itemEl), { placement: "top", delay: WORD_COUNT_TOOLTIP_DELAY_MS });
+    if (!itemEl) return;
+    setTooltip(itemEl, this.tooltipText(itemEl), {
+      placement: "top",
+      delay: WORD_COUNT_TOOLTIP_DELAY_MS,
+      classes: [WORD_COUNT_TOOLTIP_CLASS], // put on the tooltip element (data-tooltip-classes)
+    });
   }
 
-  /* Two labelled lines (2026-12-01): "Reading view:" with Obsidian's
-     own counts, which skip the Markdown syntax ("123 words, 456 characters",
-     the text of its two segments), and "Source:" with the counts of the raw
-     text. */
+  // A counts tooltip was added: style it and watch it for new text while it shows
+  onBodyChange(mutations) {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (!(node instanceof HTMLElement) || !node.classList.contains(WORD_COUNT_TOOLTIP_CLASS)) continue;
+        this.tooltipObserver.disconnect();
+        this.tooltipEl = node;
+        this.styleTooltip(node);
+        this.tooltipObserver.observe(node, { childList: true });
+      }
+    }
+  }
+
+  /* Rebuild the tooltip's text as one element per line, a block title
+     (a line ending in ":") with WORD_COUNT_TITLE_CLASS. Same lines, same
+     font size: the tooltip keeps the size Obsidian placed it by. The
+     arrow element Obsidian adds stays last. */
+  styleTooltip(tooltipEl) {
+    if (!tooltipEl?.classList.contains(WORD_COUNT_TOOLTIP_CLASS)) return;
+    const textNodes = [...tooltipEl.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE);
+    if (textNodes.length === 0) return; // already rebuilt: this was our own change
+    const text = textNodes.map((node) => node.textContent).join("");
+    for (const node of textNodes) node.remove();
+    const arrowEl = tooltipEl.querySelector(".tooltip-arrow");
+    for (const line of text.split("\n")) {
+      const lineEl = createDiv({ text: line });
+      if (line.endsWith(":")) lineEl.classList.add(WORD_COUNT_TITLE_CLASS);
+      tooltipEl.insertBefore(lineEl, arrowEl);
+    }
+  }
+
+  /* Three blocks, one count per line (2026-12-02):
+     - "Reading view": words and characters are Obsidian's own counts, which
+       skip the Markdown syntax (the text of its two segments, "123 words"
+       and "456 characters"); lines and paragraphs are what Reading view
+       shows (readingLineCounts, numberedParagraphSections);
+     - "Source view": the same four counts of the raw text;
+     - "Total": the note's figures and links, always the whole note.
+     With a selection, the first two blocks count the selection, as
+     Obsidian's counts do, and say so in their title. */
   tooltipText(itemEl) {
-    const lines = [];
+    const blocks = [];
     const obsidianCounts = [...itemEl.querySelectorAll(".status-bar-item-segment")]
       .map((el) => el.textContent.trim())
       .filter(Boolean);
-    if (obsidianCounts.length > 0) lines.push(`Reading view: ${obsidianCounts.join(", ")}`);
     const view = this.plugin.app.workspace.getActiveViewOfType(MarkdownView);
-    if (view) {
-      const selection = view.editor?.getSelection() ?? "";
-      const counts = sourceTextCounts(selection !== "" ? selection : view.getViewData());
-      lines.push(`Source: ${counts.characters} characters, ${counts.lines} lines, ${counts.paragraphs} paragraphs`);
-    }
-    return lines.join("\n");
+    if (!view?.file) return obsidianCounts.join("\n");
+
+    const text = view.getViewData();
+    const cache = this.plugin.app.metadataCache.getFileCache(view.file);
+    const selection = view.editor?.getSelection() ?? "";
+    const selected = selection !== "";
+    // The selected source lines, or the whole note
+    const first = selected ? view.editor.getCursor("from").line : 0;
+    const last = selected ? view.editor.getCursor("to").line : Infinity;
+    const suffix = selected ? " (selection)" : "";
+
+    const frontmatterEnd = cache?.frontmatterPosition?.end.line ?? -1;
+    const reading = readingLineCounts(text, frontmatterEnd, first, last);
+    const paragraphs = numberedParagraphSections(cache?.sections ?? [], text).filter((section) => {
+      const line = section.position.start.line;
+      return line >= first && line <= last;
+    });
+    blocks.push([
+      `Reading view${suffix}:`,
+      ...obsidianCounts,
+      countOf(reading.lines, "line"),
+      countOf(paragraphs.length, "paragraph"),
+    ]);
+
+    const source = sourceTextCounts(selected ? selection : text);
+    blocks.push([
+      `Source view${suffix}:`,
+      countOf(source.words, "word"),
+      countOf(source.characters, "character"),
+      countOf(source.lines, "line"),
+      countOf(source.paragraphs, "paragraph"),
+    ]);
+
+    const totals = noteTotals(cache, text);
+    blocks.push([
+      "Total:",
+      countOf(totals.figures, "figure"),
+      `${countOf(totals.internal + totals.external, "link")} (${totals.internal} internal, ${totals.external} web)`,
+    ]);
+    return blocks.map((block) => block.join("\n")).join("\n");
   }
 }
 
@@ -3343,10 +3560,13 @@ class PdfViewportMarkers {
    long paragraph. Headings, code blocks, quotes and callouts, and the
    frontmatter get their own colour, read from the theme's CSS variables, so
    the strip follows light and dark mode. A frame with the PDF marker's look
-   covers the part of the note the tab shows. When the note is taller than
-   the strip, the strip scrolls with the note (as in VS Code), so the frame
-   always stays on it. A click jumps there (the clicked line in the middle
-   of the tab); dragging moves the frame, and the note with it.
+   starts at the line at the top of the tab and is as tall as the share of
+   the note the tab shows (minimapFrameHeight). When the note is taller
+   than the strip, the strip scrolls with the note (as in VS Code), so the
+   frame always stays on it. A click centres the frame on the pointer;
+   dragging moves the frame, and the note with it; the wheel over the strip
+   scrolls the note. A label beside the strip names the heading above the
+   pointer, and in editing mode a bar marks the text cursor's line.
 
    Place: the strip sits in the view's container (.workspace-leaf-content,
    position: relative in Obsidian 1.15.1 app.css), at the top and height of
@@ -3358,21 +3578,25 @@ class PdfViewportMarkers {
    child of the content (ZoomButton.applyCssZoom), which would scale the
    strip past its reserved width.
 
-   Which part is in view:
+   Which line is at the top of the tab:
    - Editing (Source and Live Preview): exact, from CodeMirror 6. The
      editor's EditorView is view.editor.cm (1.15.1 app.js: the Editor's
      init sets this.cm = t.cm). The document's visible height range starts
-     at scrollDOM.scrollTop minus contentDOM.offsetTop and is scrollDOM's
-     clientHeight tall; lineBlockAtHeight turns a height into a line block
-     (a folded block spans several lines). Obsidian's own source-mode
-     getScroll() measures the same way (app.js).
-   - Reading view: approximate. The scroll container is the renderer's
-     previewEl (.markdown-preview-view; the renderer sets
-     previewEl.scrollTop, app.js), and the frame is its scroll fraction
-     times the number of source lines. A tall figure or formula is one
-     source line but a large part of the screen, so the frame drifts there.
-   Both are internal fields, checked before use: if an update renames them,
-   that mode shows no frame and nothing breaks.
+     at scrollDOM.scrollTop minus contentDOM.offsetTop; lineBlockAtHeight
+     turns a height into a line block (a folded block spans several
+     lines). Obsidian's own source-mode getScroll() measures the same way
+     (app.js).
+   - Reading view: exact once rendered. The scroll container is the
+     renderer's previewEl (.markdown-preview-view), and the renderer's
+     getScroll() returns the fractional source line at its top, counted
+     over its sections, so a tall figure or formula does not throw it off;
+     applyScroll(line) is the inverse (1.15.1 app.js; the view's own
+     getScroll and applyScroll call these). Before the sections are
+     measured getScroll returns null, and the scroll fraction times the
+     number of source lines stands in.
+   All are internal fields, checked before use: if an update renames them,
+   that mode shows no frame (Reading view: falls back to the scroll
+   fraction) and nothing breaks.
 
    When it updates:
    - text: the workspace "editor-change" event (app.js fires it when the
@@ -3389,7 +3613,9 @@ class PdfViewportMarkers {
      out;
    - theme: "css-change", which app.js fires when the theme, a snippet or
      dark/light mode changes; the colours are read again then;
-   - scroll: the scroll events of the editor and of the Reading view.
+   - scroll: the scroll events of the editor and of the Reading view;
+   - text cursor: an editor update that set the selection (an
+     EditorView.updateListener registered as an editor extension).
    Each of these only marks its tab as changed; one requestAnimationFrame
    then moves the frame, and paints the canvas again only when the lines,
    the size or the strip's own scroll changed. Frames, observers, colours
@@ -3407,6 +3633,20 @@ class PdfViewportMarkers {
 const MARKDOWN_VIEW_TYPE = "markdown"; // MarkdownView's view type (1.15.1 app.js: var Zs="markdown")
 const MINIMAP_CLASS = "interface-tweaks-minimap"; // the strip, styled by CSS_NOTE_MINIMAP
 const MINIMAP_FRAME_CLASS = "interface-tweaks-minimap-frame";
+const MINIMAP_CURSOR_CLASS = "interface-tweaks-minimap-cursor"; // the text cursor's line, editing mode only
+const MINIMAP_LABEL_CLASS = "interface-tweaks-minimap-label"; // the heading label beside the strip
+const MINIMAP_LABEL_SHOWN_CLASS = "interface-tweaks-minimap-label-shown";
+const MINIMAP_OVER_FRAME_CLASS = "interface-tweaks-minimap-over-frame"; // pointer over the frame: grab cursor
+const MINIMAP_DRAGGING_CLASS = "interface-tweaks-minimap-dragging"; // frame held: grabbing cursor
+// px per line for a wheel that reports lines (deltaMode 1); a chosen value, one wheel line of text
+const MINIMAP_WHEEL_LINE_PX = 40;
+// Time constant of the frame's glide (glideStep): 95% of the way in 210 ms (2026-12-02: was 50, smoother)
+const MINIMAP_GLIDE_MS = 70;
+const MINIMAP_GLIDE_SNAP_PX = 0.5; // closer than this, the glide ends on its target
+// Longest time one glide step counts (glideStep): two frames at 60 fps, so a scroll from rest starts gently
+const MINIMAP_GLIDE_MAX_STEP_MS = 34;
+// The frame's CSS transition between two updates (CSS_NOTE_MINIMAP); a chosen value, a few frames at 60 fps
+const MINIMAP_FRAME_TRANSITION_MS = 80;
 const MINIMAP_ICON = "lucide-layout-list"; // the PDF toolbar's sidebar toggle icon (1.15.1 app.js)
 const MINIMAP_BUTTON_TITLE = "Show or hide the minimap";
 const MINIMAP_ACTIVE_CLASS = "is-active"; // app.css: .clickable-icon.is-active gets the active icon colour
@@ -3423,6 +3663,8 @@ const MINIMAP_TEXT_DELAY_MS = 300; // typing: the lines are read again once the 
 // Reads of a tab that still returns "" for a non-empty file, one per MINIMAP_TEXT_DELAY_MS (about 6 s in all)
 const MINIMAP_EMPTY_READ_RETRIES = 20;
 const MINIMAP_HEADING = /^#{1,6}\s/;
+// A heading's leading #s and a closing run of #s, if any: not part of its label
+const MINIMAP_HEADING_MARKS = /^#{1,6}\s+|\s+#+\s*$/g;
 const MINIMAP_QUOTE = /^\s*>/; // a quote or a callout line (a callout is a quote that starts with [!type])
 const MINIMAP_FRONTMATTER_FENCE = /^---\s*$/; // first and last line of the frontmatter
 
@@ -3477,20 +3719,33 @@ function minimapKinds(sources) {
 /* Read a note's text into the minimap's lines, once per text change.
    lines[i]: kind, indent and length in characters, and rows (how many strip
    rows line i fills). rowStart[i]: the row where line i starts;
-   rowStart[lines.length] is the total number of rows. */
+   rowStart[lines.length] is the total number of rows. headings: the line
+   and text of every heading, in order, for the hover label. */
 function parseMinimap(text) {
   const sources = text.split("\n");
   const kinds = minimapKinds(sources);
   const rowStart = [0];
+  const headings = [];
   const lines = sources.map((source, index) => {
     const leading = source.match(/^[ \t]*/)[0];
     const indent = Math.min(leading.replace(/\t/g, " ".repeat(MINIMAP_TAB_CHARS)).length, MINIMAP_MAX_INDENT);
     const length = source.trim().length;
     const rows = Math.max(1, Math.ceil(length / (MINIMAP_WRAP_CHARS - indent)));
     rowStart.push(rowStart[index] + rows);
+    if (kinds[index] === "heading") headings.push({ line: index, text: source.replace(MINIMAP_HEADING_MARKS, "") });
     return { kind: kinds[index], indent, length, rows };
   });
-  return { lines, rowStart };
+  return { lines, rowStart, headings };
+}
+
+// The text of the last heading at or above a fractional line, or null above the first one
+function headingAbove(headings, linePos) {
+  let found = null;
+  for (const heading of headings) {
+    if (heading.line > linePos) break;
+    found = heading.text;
+  }
+  return found;
 }
 
 /* A position in the note as a fractional source line (12.5 = halfway
@@ -3521,25 +3776,60 @@ function lineAtRow(rowStart, row) {
 
 const minimapTotalPx = (rowStart) => rowStart[rowStart.length - 1] * MINIMAP_ROW_PX;
 
-/* Where the strip shows the note, for the visible part from line viewTop
-   to line viewBottom (fractional): offset = how far the strip's content is
-   scrolled up, top and height = the frame on the strip, all in CSS px.
-   The strip scrolls by the same fraction as the frame travels, so the
-   frame's top on the strip is fraction * (min(strip, content) - frame). */
-function minimapGeometry(rowStart, viewTop, viewBottom, stripHeight) {
-  const totalPx = minimapTotalPx(rowStart);
-  const contentTop = rowAtLine(rowStart, viewTop) * MINIMAP_ROW_PX;
-  const contentBottom = rowAtLine(rowStart, viewBottom) * MINIMAP_ROW_PX;
-  const height = Math.max(contentBottom - contentTop, MINIMAP_FRAME_MIN_PX);
-  const overflow = Math.max(totalPx - stripHeight, 0);
-  const travel = totalPx - height;
-  // Whole px, so a scroll by a fraction of a px does not repaint the canvas
-  const offset = travel > 0 ? Math.round(clamp(contentTop / travel, 0, 1) * overflow) : 0;
-  return { offset, top: contentTop - offset, height };
+/* The frame's height (CSS px): the part of the note the tab shows
+   (visibleFraction = the scroller's clientHeight / scrollHeight) of the
+   strip's content, at least MINIMAP_FRAME_MIN_PX and at most the strip.
+   2026-12-02: the frame used to span exactly the strip rows of the
+   visible lines, so it grew and shrank with what was on screen (a figure
+   is one row but half the tab) and twitched a frame after a click, when
+   CodeMirror measured the lines it had only estimated. Now the height
+   changes only with the note, the mode or the tab's size (see draw). */
+function minimapFrameHeight(rowStart, visibleFraction, stripHeight) {
+  const height = clamp(visibleFraction, 0, 1) * minimapTotalPx(rowStart);
+  return Math.min(Math.max(height, MINIMAP_FRAME_MIN_PX), stripHeight);
 }
 
-// The fractional source line under point y of the strip (CSS px from its top)
-const lineAtStripY = (rowStart, offset, y) => lineAtRow(rowStart, (y + offset) / MINIMAP_ROW_PX);
+/* Where the strip shows the note when line viewTop (fractional) is at the
+   top of the tab: offset = how far the strip's content is scrolled up, top
+   and height = the frame on the strip, all in CSS px. The frame's top
+   marks viewTop's row. The strip scrolls by the same fraction as the frame
+   travels, so the frame's top on the strip is
+   fraction * (min(strip, content) - frame). Near the note's end the visible
+   lines may take fewer rows than the frame: its top is then held inside
+   the strip. */
+function minimapGeometry(rowStart, viewTop, frameHeight, stripHeight) {
+  return minimapGeometryAt(rowStart, rowAtLine(rowStart, viewTop) * MINIMAP_ROW_PX, frameHeight, stripHeight);
+}
+
+// The same, from the frame's top in the strip's content (CSS px from its first row), as the glide gives it
+function minimapGeometryAt(rowStart, contentTop, frameHeight, stripHeight) {
+  const totalPx = minimapTotalPx(rowStart);
+  const overflow = Math.max(totalPx - stripHeight, 0);
+  const travel = totalPx - frameHeight;
+  /* Exact, not whole px: the frame's top is taken from it, and a rounded
+     offset made the frame step back and forth by up to 1 px while gliding
+     (2026-12-02). The canvas paint rounds it to device px (draw). */
+  const offset = travel > 0 ? clamp(contentTop / travel, 0, 1) * overflow : 0;
+  const stripTravel = Math.max(Math.min(stripHeight, totalPx) - frameHeight, 0);
+  return { offset, top: clamp(contentTop - offset, 0, stripTravel), height: frameHeight };
+}
+
+/* One step of the frame's glide (2026-12-02: the frame jittered on a
+   fast scroll). The line at the top of the tab moves unevenly on the strip:
+   a figure is one row but half the tab, and the editor and the Reading view
+   correct the heights of lines they had only estimated a frame after
+   drawing them, which pulls the top line back. Instead of jumping there,
+   the frame covers the share 1 - e^(-elapsed / MINIMAP_GLIDE_MS) of the
+   way each frame: the same speed at any frame rate, 95% of the way after
+   3 * MINIMAP_GLIDE_MS. Within MINIMAP_GLIDE_SNAP_PX it arrives.
+   The elapsed time is capped at MINIMAP_GLIDE_MAX_STEP_MS. 2026-12-02: a fast scroll from rest jumped on its first frame, because
+   the time since the last draw was the whole pause, and the share of the
+   way for it nearly all of it. */
+function glideStep(current, target, elapsedMs) {
+  const share = 1 - Math.exp(-Math.min(elapsedMs, MINIMAP_GLIDE_MAX_STEP_MS) / MINIMAP_GLIDE_MS);
+  const next = current + (target - current) * share;
+  return Math.abs(target - next) < MINIMAP_GLIDE_SNAP_PX ? target : next;
+}
 
 /* Dragging: the line the frame's top must show for the frame to sit at
    frameTop on the strip; the inverse of minimapGeometry. */
@@ -3550,6 +3840,22 @@ function lineForFrameTop(rowStart, frameTop, frameHeight, stripHeight) {
   if (travel <= 0 || stripTravel <= 0) return 0;
   const fraction = clamp(frameTop / stripTravel, 0, 1);
   return lineAtRow(rowStart, (fraction * travel) / MINIMAP_ROW_PX);
+}
+
+/* Dragging: the strip's offset and the frame's place while the pointer
+   holds the frame's top at frameTop. It is the placement minimapGeometry
+   gives once the note has scrolled there (top = fraction * stripTravel,
+   offset = fraction * overflow), computed from the pointer instead of the
+   note's scroll, so the frame follows the pointer exactly. Measured from the
+   note, it would lag a frame behind and wobble where CodeMirror estimates
+   the height of lines it has not rendered yet. Null when nothing can move. */
+function dragGeometry(rowStart, frameTop, frameHeight, stripHeight) {
+  const totalPx = minimapTotalPx(rowStart);
+  const stripTravel = Math.min(stripHeight, totalPx) - frameHeight;
+  if (stripTravel <= 0) return null;
+  const fraction = clamp(frameTop / stripTravel, 0, 1);
+  const overflow = Math.max(totalPx - stripHeight, 0);
+  return { offset: fraction * overflow, top: fraction * stripTravel, height: frameHeight };
 }
 
 // The CodeMirror fields the minimap reads (see above); missing after an update: no frame while editing
@@ -3585,24 +3891,30 @@ function editorHeightAtLine(cm, linePos) {
   return block.top + ((clamped - first) / (last - first + 1)) * block.height;
 }
 
-// Editing mode: the visible part as fractional source lines (exact, see above)
-function editorViewport(cm) {
-  const docTop = cm.contentDOM.offsetTop;
-  const scrollTop = cm.scrollDOM.scrollTop;
-  return {
-    top: editorLineAtHeight(cm, scrollTop - docTop),
-    bottom: editorLineAtHeight(cm, scrollTop + cm.scrollDOM.clientHeight - docTop),
-  };
+// Editing mode: the fractional source line at the top of the tab (exact, see above)
+function editorViewTop(cm) {
+  return editorLineAtHeight(cm, cm.scrollDOM.scrollTop - cm.contentDOM.offsetTop);
 }
 
-// Reading view: the visible part as fractional source lines, by scroll fraction (approximate, see above)
-function previewViewport(previewEl, lineCount) {
-  const { scrollTop, scrollHeight, clientHeight } = previewEl;
-  if (!scrollHeight) return null;
-  return {
-    top: (scrollTop / scrollHeight) * lineCount,
-    bottom: (Math.min(scrollTop + clientHeight, scrollHeight) / scrollHeight) * lineCount,
-  };
+/* Reading view: the renderer's getScroll, the fractional source line at
+   the top of the tab, counted over its sections (exact, see above); null
+   before it has measured them, or when an update removed the method. */
+function rendererTopLine(renderer) {
+  const line = typeof renderer?.getScroll === "function" ? renderer.getScroll() : null;
+  return typeof line === "number" && !isNaN(line) ? line : null;
+}
+
+// Reading view: the line at the top of the tab, by the scroll fraction until the renderer can tell it
+function previewViewTop(renderer, lineCount) {
+  const line = rendererTopLine(renderer);
+  if (line !== null) return line;
+  const { scrollTop, scrollHeight } = renderer.previewEl;
+  return scrollHeight ? (scrollTop / scrollHeight) * lineCount : null;
+}
+
+// The part of the note a scroller shows, 0 to 1 (1 when it does not scroll)
+function visibleFraction(scrollEl) {
+  return scrollEl.scrollHeight > 0 ? scrollEl.clientHeight / scrollEl.scrollHeight : 1;
 }
 
 /* Draw one source line on the strip, its first row at y = top (CSS px):
@@ -3686,6 +3998,37 @@ class NoteMinimaps {
         for (const view of this.followed.keys()) this.markChanged(view, true);
       })
     );
+    /* updateListener runs after every update of an editor (1.15.1 app.js);
+       here it serves two jobs for the tab with that editor:
+       - a new note loaded: read its text now. 2026-12-02: the strip
+         showed up a moment after the note. MarkdownView.setViewData(data,
+         true) gives a new file to every mode, and the source mode builds a
+         new editor state holding the text and installs it with
+         cm.setState, which sends no update; the "file-open" fallback then
+         read it only after MINIMAP_TEXT_DELAY_MS. The same set() then
+         dispatches two updates with effects only (scroll to the top), so
+         an update whose document is another object than the last one seen,
+         with no change in it, is a document replaced wholesale. Its text is
+         read from that document: the editor gets it in the Reading view
+         too, and getViewData() may still return the old note there until
+         the Reading view's own set() runs (both 1.15.1 app.js).
+       - the text cursor moved (selectionSet: one of the update's
+         transactions set the selection): move the cursor marker. */
+    plugin.registerEditorExtension(
+      EditorView.updateListener.of((update) => {
+        if (!this.enabled) return;
+        for (const [view, state] of this.followed) {
+          if (state.cm !== update.view) continue;
+          const replaced = !update.docChanged && state.cmDoc !== null && update.state.doc !== state.cmDoc;
+          state.cmDoc = update.state.doc;
+          if (replaced) {
+            this.readText(state, update.state.doc.toString());
+          } else if (update.selectionSet) {
+            this.markChanged(view, false);
+          }
+        }
+      })
+    );
   }
 
   /* The settings toggle. On: follow every note tab and apply the width (the
@@ -3757,9 +4100,13 @@ class NoteMinimaps {
       win,
       cm,
       previewEl,
+      renderer: view.previewMode?.renderer ?? null, // the Reading view's renderer: getScroll, applyScroll
       stripEl,
       canvasEl: stripEl.createEl("canvas"),
+      cursorEl: stripEl.createDiv({ cls: MINIMAP_CURSOR_CLASS }), // under the frame, so the frame stays readable
       frameEl: stripEl.createDiv({ cls: MINIMAP_FRAME_CLASS }),
+      // Beside the strip, not in it: the strip is narrow and clips what overflows it
+      labelEl: view.containerEl.createDiv({ cls: MINIMAP_LABEL_CLASS }),
       buttonEl: view.addAction(MINIMAP_ICON, MINIMAP_BUTTON_TITLE, () => this.toggleView(view)),
       // One abort() removes every DOM listener below (MDN: addEventListener, option signal)
       abort: new AbortController(),
@@ -3773,7 +4120,14 @@ class NoteMinimaps {
       text: null, // the text parsed last, so an unchanged read is skipped (see readText)
       geometry: null, // the strip's offset and frame as last drawn; null without a frame
       paintedOffset: null, // the offset the canvas was last painted at
-      drag: null, // { grab }: px between the pointer and the frame's top while dragging
+      cmDoc: cm?.state.doc ?? null, // the editor's document last seen, to spot a new note loaded (see the constructor)
+      frameHeight: null, // the frame's height in px (see minimapFrameHeight); null: measure on the next draw
+      frameMode: null, // the mode frameHeight was measured in
+      shownTop: null, // the frame's top in the strip's content as shown, gliding toward the top line (see glide)
+      glideTime: null, // when the glide last moved (performance.now, ms)
+      glideMode: null, // the mode the glide ran in; a switch jumps
+      // While dragging: { grab, height, frameTop } (see onPointerDown); null otherwise
+      drag: null,
     };
 
     const signal = state.abort.signal;
@@ -3783,8 +4137,11 @@ class NoteMinimaps {
     stripEl.addEventListener("pointerdown", (event) => this.onPointerDown(state, event), { signal });
     stripEl.addEventListener("pointermove", (event) => this.onPointerMove(state, event), { signal });
     for (const type of ["pointerup", "pointercancel"]) {
-      stripEl.addEventListener(type, () => (state.drag = null), { signal });
+      stripEl.addEventListener(type, () => this.onPointerUp(state), { signal });
     }
+    stripEl.addEventListener("pointerleave", () => this.onPointerLeave(state), { signal });
+    // passive: false, or preventDefault is ignored (MDN: addEventListener, option passive)
+    stripEl.addEventListener("wheel", (event) => this.onWheel(state, event), { signal, passive: false });
     /* A tab laid out after it is followed (a popout being created) is first
        measured at 0 px and not drawn; the observer fires again once the
        content gets its height, or the strip its width from the CSS. */
@@ -3804,6 +4161,7 @@ class NoteMinimaps {
     state.resizeObserver.disconnect();
     state.modeObserver.disconnect();
     state.stripEl.remove();
+    state.labelEl.remove();
     state.buttonEl.remove();
     view.contentEl.style.paddingInlineStart = state.padding.start;
     view.contentEl.style.paddingInlineEnd = state.padding.end;
@@ -3836,6 +4194,7 @@ class NoteMinimaps {
     }
     state.buttonEl.classList.toggle(MINIMAP_ACTIVE_CLASS, !hidden);
     state.drag = null;
+    this.hideLabel(state);
     if (!hidden) this.markChanged(state.view, true);
   }
 
@@ -3844,10 +4203,11 @@ class NoteMinimaps {
      followed before its note is loaded, so getViewData() returns "" and the
      strip stayed blank (1 line parsed, 131 in the same note in the main
      window). An empty read of a file that is not empty on disk is therefore
-     read again shortly, up to MINIMAP_EMPTY_READ_RETRIES times. */
-  readText(state) {
+     read again shortly, up to MINIMAP_EMPTY_READ_RETRIES times. text: the
+     note's text when the caller already has it (a new note loaded into
+     the editor, see the constructor). */
+  readText(state, text = state.view.getViewData()) {
     const path = state.view.file?.path ?? null;
-    const text = state.view.getViewData();
     // Typing reads the same text twice (editor-change, then the autosave's modify): parse it once
     if (text !== "" && text === state.text && path === state.path) {
       state.emptyReads = 0;
@@ -3895,37 +4255,111 @@ class NoteMinimaps {
     return null;
   }
 
-  // The visible part of the note as fractional source lines, or null
-  viewportOf(state) {
-    const mode = this.modeOf(state);
-    if (mode === "source") return editorViewport(state.cm);
-    if (mode === "preview") return previewViewport(state.previewEl, state.parsed.lines.length);
+  // The element that scrolls the note in this mode
+  scrollerOf(state, mode) {
+    return mode === "source" ? state.cm.scrollDOM : state.previewEl;
+  }
+
+  // The fractional source line at the top of the tab, or null
+  viewTopOf(state, mode) {
+    if (mode === "source") return editorViewTop(state.cm);
+    if (mode === "preview") return previewViewTop(state.renderer, state.parsed.lines.length);
     return null;
   }
 
-  /* Place the strip over the content's height, move the frame, and paint
-     the canvas when asked or when the size or the strip's scroll changed */
+  /* Place the strip over the content's height, move the frame and the
+     cursor marker, and paint the canvas when asked or when the size or the
+     strip's scroll changed */
   draw(view, repaint) {
     const state = this.followed.get(view);
     if (!state || !state.parsed || this.hiddenViews.has(view)) return;
     const { stripEl, frameEl } = state;
     const contentEl = view.contentEl;
-    stripEl.style.top = `${contentEl.offsetTop}px`;
-    stripEl.style.height = `${contentEl.offsetHeight}px`;
+    // Written only when changed: this runs every frame of a scroll, on the same thread as the editor
+    const stripTop = `${contentEl.offsetTop}px`;
+    const stripHeight = `${contentEl.offsetHeight}px`;
+    if (stripEl.style.top !== stripTop) stripEl.style.top = stripTop;
+    if (stripEl.style.height !== stripHeight) stripEl.style.height = stripHeight;
     const width = stripEl.clientWidth;
     const height = contentEl.offsetHeight;
     if (!width || !height) return; // a tab in the background has no size
 
-    const viewport = this.viewportOf(state);
-    const geometry = minimapGeometry(state.parsed.rowStart, viewport?.top ?? 0, viewport?.bottom ?? 0, height);
-    state.geometry = viewport ? geometry : null;
-    frameEl.style.display = viewport ? "" : "none";
-    frameEl.style.top = `${geometry.top}px`;
+    const mode = this.modeOf(state);
+    const viewTop = this.viewTopOf(state, mode);
+    const { rowStart } = state.parsed;
+    this.measureFrameHeight(state, mode, repaint, height);
+    const hasView = viewTop !== null;
+    // While dragging, the frame sits where the pointer holds it (see dragGeometry)
+    const dragged = state.drag && hasView ? dragGeometry(rowStart, state.drag.frameTop, state.drag.height, height) : null;
+    const targetTop = rowAtLine(rowStart, viewTop ?? 0) * MINIMAP_ROW_PX;
+    const shownTop = this.glide(state, targetTop, repaint || mode !== state.glideMode || !!dragged);
+    state.glideMode = mode;
+    // The glide goes on from where the pointer left the frame, so a release does not move it
+    if (dragged) state.shownTop = dragged.top + dragged.offset;
+    const measured = minimapGeometryAt(rowStart, shownTop, state.frameHeight ?? MINIMAP_FRAME_MIN_PX, height);
+    const geometry = dragged ?? measured;
+    state.geometry = hasView ? geometry : null;
+    frameEl.style.display = hasView ? "" : "none";
+    // A transform, not top: it moves by fractions of a px without a new layout (the CSS gives the frame its own layer)
+    frameEl.style.transform = `translateY(${geometry.top}px)`;
     frameEl.style.height = `${geometry.height}px`;
 
-    if (repaint || geometry.offset !== state.paintedOffset || this.canvasSizeChanged(state, width, height)) {
-      this.paint(state, width, height, geometry.offset);
+    // The canvas content moves by whole device px, so its bars stay sharp; the frame is off by at most half of one
+    const ratio = this.pixelRatio(state);
+    const paintOffset = Math.round(geometry.offset * ratio) / ratio;
+    this.placeCursor(state, mode, paintOffset);
+    if (repaint || paintOffset !== state.paintedOffset || this.canvasSizeChanged(state, width, height)) {
+      this.paint(state, width, height, paintOffset);
     }
+  }
+
+  /* Move the frame's shown top one glide step toward target (both in the
+     strip's content, CSS px) and return it; while it has not arrived, ask
+     for the next frame. jump: go straight there (a new text or size, a
+     mode switch, a drag), as on the first draw. */
+  glide(state, target, jump) {
+    const now = state.win.performance.now();
+    const elapsed = state.glideTime === null ? 0 : now - state.glideTime;
+    state.glideTime = now;
+    if (jump || state.shownTop === null) {
+      state.shownTop = target;
+    } else {
+      state.shownTop = glideStep(state.shownTop, target, elapsed);
+    }
+    if (state.shownTop !== target) this.markChanged(state.view, false);
+    return state.shownTop;
+  }
+
+  /* The frame's height, measured again only when the note, a size or the
+     theme changed (repaint), or the mode changed; never while dragging, so
+     the frame keeps its size under the pointer. The Reading view's scroll
+     height is reliable only once its renderer has measured its sections
+     (getScroll returns a line): until then the height is used but measured
+     again on the next draw. */
+  measureFrameHeight(state, mode, repaint, stripHeight) {
+    if (!mode || state.drag) return;
+    if (!repaint && state.frameHeight !== null && state.frameMode === mode) return;
+    const scrollEl = this.scrollerOf(state, mode);
+    state.frameHeight = minimapFrameHeight(state.parsed.rowStart, visibleFraction(scrollEl), stripHeight);
+    const settled = mode !== "preview" || rendererTopLine(state.renderer) !== null;
+    state.frameMode = settled ? mode : null;
+  }
+
+  /* Editing mode: a bar over the rows of the text cursor's line
+     (selection.main.head: the moving end of the main selection, CodeMirror
+     6). Hidden in the Reading view, and when the parsed text is behind the
+     editor's (it is read again MINIMAP_TEXT_DELAY_MS after typing stops). */
+  placeCursor(state, mode, offset) {
+    const { cursorEl, cm } = state;
+    const { rowStart } = state.parsed;
+    const line = mode === "source" ? cm.state.doc.lineAt(cm.state.selection.main.head).number - 1 : -1;
+    if (line < 0 || line >= rowStart.length - 1) {
+      cursorEl.style.display = "none";
+      return;
+    }
+    cursorEl.style.display = "";
+    cursorEl.style.top = `${rowStart[line] * MINIMAP_ROW_PX - offset}px`;
+    cursorEl.style.height = `${(rowStart[line + 1] - rowStart[line]) * MINIMAP_ROW_PX}px`;
   }
 
   // The canvas is sized in device pixels, so it is sharp on a HiDPI screen (MDN: Window.devicePixelRatio)
@@ -3976,17 +4410,20 @@ class NoteMinimaps {
     return colors;
   }
 
-  // Scroll the note so a fractional source line is at the top of the tab, or in its middle
-  scrollToLine(state, linePos, centre) {
+  /* Scroll the note so a fractional source line is at the top of the tab.
+     Reading view: the renderer's applyScroll, the inverse of its getScroll
+     (1.15.1 app.js: it sets previewEl.scrollTop at once and returns false
+     before its sections are measured); the scroll fraction stands in when
+     it cannot. */
+  scrollToLine(state, linePos) {
     const mode = this.modeOf(state);
     if (mode === "source") {
-      const scrollEl = state.cm.scrollDOM;
-      const top = state.cm.contentDOM.offsetTop + editorHeightAtLine(state.cm, linePos);
-      scrollEl.scrollTop = top - (centre ? scrollEl.clientHeight / 2 : 0);
+      state.cm.scrollDOM.scrollTop = state.cm.contentDOM.offsetTop + editorHeightAtLine(state.cm, linePos);
     } else if (mode === "preview") {
-      const scrollEl = state.previewEl;
-      const top = (linePos / state.parsed.lines.length) * scrollEl.scrollHeight;
-      scrollEl.scrollTop = top - (centre ? scrollEl.clientHeight / 2 : 0);
+      const applied = typeof state.renderer?.applyScroll === "function" && state.renderer.applyScroll(linePos);
+      if (!applied) {
+        state.previewEl.scrollTop = (linePos / state.parsed.lines.length) * state.previewEl.scrollHeight;
+      }
     }
   }
 
@@ -3996,29 +4433,97 @@ class NoteMinimaps {
   }
 
   /* Press on the frame: start dragging it from where it was grabbed. Press
-     elsewhere: jump there (the line in the middle of the tab) and keep
-     dragging from the frame's middle. */
+     elsewhere: centre the frame on the pointer at once and keep dragging
+     from its middle. 2026-12-02: the press used to scroll to the line
+     drawn under the pointer; in a note longer than the strip, the strip
+     shows only the part around the frame, so each click moved the note by
+     at most one strip of lines. Now a press and a drag share one mapping
+     (the strip's height stands for the whole note, like a scrollbar), so a
+     click reaches any part of the note and the first move does not jump. */
   onPointerDown(state, event) {
     if (event.button !== 0 || !state.geometry) return;
     event.preventDefault(); // no text selection, no focus taken from the editor
     const y = this.stripY(state, event);
-    const { offset, top, height } = state.geometry;
-    if (y >= top && y <= top + height) {
-      state.drag = { grab: y - top };
-    } else {
-      this.scrollToLine(state, lineAtStripY(state.parsed.rowStart, offset, y), true);
-      state.drag = { grab: height / 2 };
-    }
+    const { top, height } = state.geometry;
+    const onFrame = y >= top && y <= top + height;
+    const grab = onFrame ? y - top : height / 2;
+    state.drag = { grab, height, frameTop: top };
+    state.stripEl.classList.add(MINIMAP_DRAGGING_CLASS);
+    if (!onFrame) this.dragTo(state, y);
     // Moves outside the strip keep coming here until the button is released (MDN: setPointerCapture)
     state.stripEl.setPointerCapture(event.pointerId);
   }
 
-  // While dragging: put the frame's top under the pointer, minus the grab, and scroll the note to match
+  // Drag the frame, or show which cursor a press would get; the heading label follows the pointer either way
   onPointerMove(state, event) {
-    if (!state.drag || !state.geometry) return;
-    const frameTop = this.stripY(state, event) - state.drag.grab;
-    const line = lineForFrameTop(state.parsed.rowStart, frameTop, state.geometry.height, state.stripEl.clientHeight);
-    this.scrollToLine(state, line, false);
+    if (!state.geometry) return;
+    const y = this.stripY(state, event);
+    if (state.drag) {
+      this.dragTo(state, y);
+    } else {
+      const { top, height } = state.geometry;
+      state.stripEl.classList.toggle(MINIMAP_OVER_FRAME_CLASS, y >= top && y <= top + height);
+    }
+    this.showLabel(state, y);
+  }
+
+  // Put the frame's top under the pointer, minus the grab, and scroll the note to match
+  dragTo(state, y) {
+    const { drag } = state;
+    drag.frameTop = y - drag.grab;
+    const line = lineForFrameTop(state.parsed.rowStart, drag.frameTop, drag.height, state.stripEl.clientHeight);
+    this.scrollToLine(state, line);
+    // A scroll already at the note's end fires no scroll event; the frame still follows the pointer
+    this.markChanged(state.view, false);
+  }
+
+  // Released: the frame goes back to showing the note's measured viewport
+  onPointerUp(state) {
+    if (!state.drag) return;
+    state.drag = null;
+    state.stripEl.classList.remove(MINIMAP_DRAGGING_CLASS);
+    this.markChanged(state.view, false);
+  }
+
+  // The pointer left the strip (during a drag, only once the button is released: pointer capture)
+  onPointerLeave(state) {
+    if (state.drag) return;
+    state.stripEl.classList.remove(MINIMAP_OVER_FRAME_CLASS);
+    this.hideLabel(state);
+  }
+
+  /* The wheel over the strip scrolls the note, as over the note itself.
+     deltaMode says the unit of deltaY: px, lines or pages (MDN:
+     WheelEvent.deltaMode). Ctrl + wheel is left alone: it is the zoom
+     (ZoomButton, and Obsidian's own). */
+  onWheel(state, event) {
+    const mode = this.modeOf(state);
+    if (!mode || event.ctrlKey) return;
+    event.preventDefault();
+    const scrollEl = this.scrollerOf(state, mode);
+    const unitPx = [1, MINIMAP_WHEEL_LINE_PX, scrollEl.clientHeight][event.deltaMode] ?? 1;
+    scrollEl.scrollTop += event.deltaY * unitPx;
+  }
+
+  /* The label beside the strip: the last heading at or above the line
+     under the pointer, so a click's target is known before the click.
+     Hidden above the first heading. Its top is the pointer's height; the
+     CSS puts it beside the strip and centres it on that height. */
+  showLabel(state, y) {
+    const { labelEl, stripEl, geometry, parsed } = state;
+    const line = lineAtRow(parsed.rowStart, (y + geometry.offset) / MINIMAP_ROW_PX);
+    const text = headingAbove(parsed.headings, line);
+    if (text === null) {
+      this.hideLabel(state);
+      return;
+    }
+    if (labelEl.textContent !== text) labelEl.textContent = text;
+    labelEl.style.top = `${stripEl.offsetTop + clamp(y, 0, stripEl.clientHeight)}px`;
+    labelEl.classList.add(MINIMAP_LABEL_SHOWN_CLASS);
+  }
+
+  hideLabel(state) {
+    state.labelEl.classList.remove(MINIMAP_LABEL_SHOWN_CLASS);
   }
 }
 
@@ -4058,6 +4563,17 @@ const PARA_BUTTON_TITLE = "Show or hide paragraph numbers";
 const PARA_ACTIVE_CLASS = "is-active"; // app.css: .clickable-icon.is-active gets the active icon colour
 // A paragraph that is only an embed, ![[fig|left]] or ![alt](img.png): not numbered
 const EMBED_ONLY = /^(!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\))$/;
+
+/* The metadata cache's sections that count as paragraphs: type
+   "paragraph", minus those that hold only an embed. Shared by the
+   paragraph numbers and the word count tooltip, so both count the same. */
+function numberedParagraphSections(sections, text) {
+  return sections.filter((section) => {
+    if (section.type !== "paragraph") return false;
+    const source = text.slice(section.position.start.offset, section.position.end.offset).trim();
+    return !EMBED_ONLY.test(source);
+  });
+}
 // Sent to an editor to number its note again; the value is the saved text, or null for the editor's own
 const PARA_REFRESH = StateEffect.define();
 
@@ -4234,10 +4750,7 @@ class ParagraphNumbers {
     if (numbers) return numbers;
     numbers = new Map();
     let count = 0;
-    for (const section of sections) {
-      if (section.type !== "paragraph") continue;
-      const source = text.slice(section.position.start.offset, section.position.end.offset).trim();
-      if (EMBED_ONLY.test(source)) continue;
+    for (const section of numberedParagraphSections(sections, text)) {
       count += 1;
       numbers.set(section.position.start.line, count);
     }
