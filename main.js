@@ -5,8 +5,8 @@
 
    Split from Interface Tweaks 2.10.3 (2026-12-02, ticket #45) into
    three plugins: obsidian-interface-tweaks (Interface Tweaks, general
-   tweaks), obsidian-md-minimap (Markdown Minimap) and obsidian-sire-tweaks
-   (Sire Tweaks, the tweaks built on this vault's layout). Each works
+   tweaks), obsidian-md-minimap (Markdown Minimap) and obsidian-vault-tweaks
+   (Vault Tweaks, the tweaks built on this vault's layout). Each works
    alone. Code more than one of them uses is copied into each between
    "// ---- shared: <name>" marker comments and kept identical, which the
    vault's .verificare/plugin_shared_check.py checks.
@@ -72,7 +72,7 @@
    headings, callout titles, code, math, external links, words with a capital
    after the first letter (acronyms), Kanban boards (their cards are too
    narrow; CSS_ALIGN keeps them left-aligned too). MOC notes are
-   hyphenated like any other note since 3.0.0; Sire Tweaks' Left-align
+   hyphenated like any other note since 3.0.0; Vault Tweaks' Left-align
    MOC notes keeps them from breaking at a soft hyphen (CSS hyphens: none).
    Changing a setting re-renders the open notes, so soft hyphens never linger.
 
@@ -113,16 +113,16 @@ const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce
 const { ViewPlugin, Decoration } = require("@codemirror/view");
 const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
 
-// ---- shared: code-fence (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-sire-tweaks; .verificare/plugin_shared_check.py) ----
+// ---- shared: code-fence (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
 const CODE_FENCE = /^\s*(```|~~~)/; // inside a code block, # and --- are code, not structure
 // ---- end shared: code-fence ----
 
-// ---- shared: hide (keep identical in obsidian-interface-tweaks, obsidian-sire-tweaks; .verificare/plugin_shared_check.py) ----
+// ---- shared: hide (keep identical in obsidian-interface-tweaks, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
 // CSS builder of a hide toggle: the rule that hides whatever the selector matches
 const hide = (selector) => () => `${selector} { display: none !important; }`;
 // ---- end shared: hide ----
 
-// ---- shared: requirements (keep identical in obsidian-interface-tweaks, obsidian-sire-tweaks; .verificare/plugin_shared_check.py) ----
+// ---- shared: requirements (keep identical in obsidian-interface-tweaks, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
 /* Requirements (2026-12-01): a tweak that needs something outside
    this plugin lists it in `requires`. The settings tab ends the tweak's
    title with them in brackets, each followed by a green check when present
@@ -309,7 +309,7 @@ class NoteFlags {
 }
 // ---- end shared: note-flags ----
 
-// ---- shared: styled-tooltips (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-sire-tweaks; .verificare/plugin_shared_check.py) ----
+// ---- shared: styled-tooltips (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
 /* Tooltips with a layout (2026-12-02): the word count's counts
    (obsidian-interface-tweaks) and the settings' full explanations. A tooltip's text is plain (setText,
    1.15.1 app.js), so its lines cannot be styled by CSS alone. A tooltip
@@ -382,7 +382,7 @@ class StyledTooltips {
 }
 // ---- end shared: styled-tooltips ----
 
-// ---- shared: settings-tab (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-sire-tweaks; .verificare/plugin_shared_check.py) ----
+// ---- shared: settings-tab (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
 /* The settings framework, the same in each plugin of the split (2026-12-02, ticket #45): a tab row of groups, info buttons, the
    reset-all modal, requirement lines. Each plugin defines, outside this
    block, GROUPS (its settings), ITEMS and DEFAULTS (built from GROUPS)
@@ -1668,7 +1668,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.lastHyphSignature = this.hyphSignature();
   }
 
-  // ---- shared: plugin-settings (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-sire-tweaks; .verificare/plugin_shared_check.py) ----
+  // ---- shared: plugin-settings (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
   // Add, refresh or remove the <style> element of every tweak that has CSS
   applyCss() {
     for (const item of ITEMS) {
@@ -1729,7 +1729,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     ]);
   }
 
-  // ---- shared: rerender-all (keep identical in obsidian-interface-tweaks, obsidian-sire-tweaks; .verificare/plugin_shared_check.py) ----
+  // ---- shared: rerender-all (keep identical in obsidian-interface-tweaks, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
   // Render every open note again in Reading view, which runs the post-processor again
   rerenderAll() {
     this.app.workspace.iterateAllLeaves((leaf) => {
@@ -1775,7 +1775,7 @@ module.exports = class InterfaceTweaks extends Plugin {
   hyphenateEl(el, path) {
     if (!this.settings.hyphenation || !path) return;
     const file = this.app.vault.getAbstractFileByPath(path);
-    // MOC notes are hyphenated too: Sire Tweaks' Left-align MOC notes turns their breaks off (hyphens: none)
+    // MOC notes are hyphenated too: Vault Tweaks' Left-align MOC notes turns their breaks off (hyphens: none)
     // Kanban cards are too narrow for hyphens. The post-processor runs before
     // the card sits in the board, so the board is known by its file, not its DOM
     if (file && this.isKanbanBoard(file)) return;
