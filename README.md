@@ -2,7 +2,7 @@
 
 An Obsidian plugin that gathers small interface tweaks for one study vault, each behind its own toggle in Settings > Interface Tweaks, one tab per group. Turning a toggle off undoes its tweak at once; disabling the plugin undoes them all.
 
-The plugin is written for a specific vault. The settings keep the two kinds apart: the general tabs work in any vault, while the tabs after "This vault:" rely on this vault's layout (the ticket board opens `sire/tickets/ticket-queue.md`, exercise checks work in folders named `exercitii/` or `exercises/`, MOC notes carry the tag `moc`). Hyphenation is general, but its two folder lists start with this vault's folders.
+The plugin is written for a specific vault. The general settings tabs come first and work in any vault; the last three (Figures and MOCs, Progress, Tickets) rely on this vault's layout (the ticket board opens `sire/tickets/ticket-queue.md`, exercise checks work in folders named `exercitii/` or `exercises/`, MOC notes carry the tag `moc`). Hyphenation is general, but its two folder lists start with this vault's folders.
 
 ## What it does
 
@@ -17,9 +17,9 @@ The plugin is written for a specific vault. The settings keep the two kinds apar
 | This vault: Progress | Done marks in the file explorer, exercise checks, exercise counts |
 | This vault: Tickets | Ticket board button, read-only ticket board, compact Kanban lane headers |
 
-Each setting shows a one-line summary; holding the pointer on the info button beside it for half a second shows the full explanation, and a search shows the full text of every match. For the "This vault" settings, that explanation ends with what another vault needs for the setting to work.
+Each setting shows a one-line summary; holding the pointer on the info button beside it for half a second shows the full explanation, and a search shows the full text of every match.
 
-A tweak that needs something outside the plugin (another plugin, a core plugin or a file) lists it at the end of its title in the settings, with a check mark when it is present and an x when it is not. While a requirement is missing, the tweak is grayed out and its toggle is locked.
+A tweak that needs something outside the plugin (another plugin, a core plugin or a file) lists it in its info tooltip, under Requires (or Optional, as "docx with the Docxer plugin"), with a green check when it is present and a red x when it is not. While a required one is missing, the tweak is grayed out and its toggle is locked; without an optional one it still works, only not for that file type.
 
 The buttons have command palette entries too (Interface Tweaks: Toggle minimap, Toggle paragraph numbers, Increase/Decrease/Reset font size, Zoom in/out, Reset zoom, Fit to page, Toggle done, Open the ticket board), so each can get a hotkey.
 

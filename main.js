@@ -154,7 +154,10 @@
    "ReferenceError: require is not defined" means the syntax is fine.
    The pure functions have gjs tests in the repository,
    interface-tweaks/tests/ (not tracked there):
-   tests/run_tests.sh [main.js] runs them, on this copy before an export. */
+   tests/run_tests.sh [main.js] runs them, on this copy before an export.
+   Every commit the owner asks for raises the minor version in manifest.json,
+   in "version" and at the end of "description" (2.8.0 -> 2.9.0), and
+   starts its message with it (2026-12-02). */
 const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField } = require("obsidian");
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration, EditorView } = require("@codemirror/view");
@@ -579,18 +582,6 @@ const CSS_WORD_COUNT_DETAILS = () => `
 .status-bar-item.plugin-word-count .status-bar-item-segment:nth-child(2) {
   display: none;
 }
-
-/* The counts tooltip (WordCountDetails.styleTooltip): lines left-aligned,
-   block titles bold in the accent colour. No extra spacing: Obsidian
-   places the tooltip by its size before these lines replace its text. */
-.tooltip.interface-tweaks-word-count-tooltip {
-  text-align: left;
-}
-
-.interface-tweaks-word-count-title {
-  font-weight: var(--font-bold);
-  color: var(--text-accent);
-}
 `;
 
 const CSS_GIT_MENU = () =>
@@ -999,7 +990,11 @@ const GROUPS = [
       {
         key: "widerText",
         name: "Wider text",
-        desc: "Text width and side margins (Obsidian default: 700 px and 32 px).",
+        desc: [
+          "Sets the width of the text column and its side margins.",
+          "",
+          "Obsidian's defaults: 700 px wide, 32 px margins.",
+        ],
         css: CSS_WIDER_TEXT,
         sliders: [
           { key: "textWidth", name: "Text width", unit: "px", min: 600, max: 1100, step: 10, default: 750 },
@@ -1011,7 +1006,11 @@ const GROUPS = [
         type: "dropdown",
         name: "Text alignment",
         short: "Ragged right or justified paragraphs and list items.",
-        desc: "Paragraphs and list items. Justified: the blocks beside a side figure stay ragged right.",
+        desc: [
+          "Aligns paragraphs and list items: ragged right or justified.",
+          "",
+          "With Justified, the blocks beside a side figure stay ragged right.",
+        ],
         options: { ragged: "Ragged right", justified: "Justified" },
         default: "justified",
         css: CSS_ALIGN,
@@ -1020,7 +1019,11 @@ const GROUPS = [
         key: "compactProse",
         name: "Compact prose spacing",
         short: "Less space between plain paragraphs.",
-        desc: "Less space between plain paragraphs (paragraphs with inline math follow Compact math spacing).",
+        desc: [
+          "Less space between plain paragraphs.",
+          "",
+          "Paragraphs with inline math follow Compact math spacing instead.",
+        ],
         css: CSS_COMPACT_PROSE,
         sliders: [
           { key: "proseParaMargin", name: "Margin of plain paragraphs", unit: "rem", min: 0, max: 1, step: 0.05, default: 0.5 },
@@ -1029,7 +1032,9 @@ const GROUPS = [
       {
         key: "compactMath",
         name: "Compact math spacing",
-        desc: "Less space around paragraphs with inline math and around $$ formulas.",
+        desc: [
+          "Less space around paragraphs with inline math and around $$ formulas.",
+        ],
         css: CSS_COMPACT_MATH,
         sliders: [
           { key: "mathParaMargin", name: "Margin of paragraphs with inline math", unit: "rem", min: 0, max: 1, step: 0.05, default: 0.3 },
@@ -1040,7 +1045,14 @@ const GROUPS = [
         key: "hyphenation",
         name: "Hyphenation",
         short: "Long words split at line ends, in Romanian or English by folder.",
-        desc: "Long words split at line ends by TeX patterns, with either alignment. The language comes from the folder lists below.",
+        desc: [
+          "Splits long words at line ends with TeX patterns, with either alignment.",
+          "",
+          "Language:",
+          "Notes in a Romanian folder get the Romanian patterns, notes in an English folder the English ones.",
+          "A folder listed inside another listed folder wins over it.",
+          "Notes in neither list follow the language chosen below.",
+        ],
         sliders: [
           { key: "hyphMinWord", name: "Shortest word to hyphenate", unit: "letters", min: 4, max: 12, step: 1, default: 6 },
         ],
@@ -1058,14 +1070,22 @@ const GROUPS = [
             key: "romanianFolders",
             name: "Romanian folders",
             short: "Folders hyphenated in Romanian.",
-            desc: "Comma-separated vault folders hyphenated with the Romanian patterns.",
+            desc: [
+              "Vault folders whose notes are hyphenated with the Romanian patterns.",
+              "",
+              "Comma-separated.",
+            ],
             default: "Y1H1_analiza, Y1H1_algad, Y1H1_pclp, Y1H1_eia, Y1H1_infoap, Y1H1_engleza, Y1H1_gac, matematica_baza, materii",
           },
           {
             key: "englishFolders",
             name: "English folders",
             short: "Folders hyphenated in English.",
-            desc: "Comma-separated vault folders hyphenated with the English patterns. A folder listed inside another listed folder wins over it.",
+            desc: [
+              "Vault folders whose notes are hyphenated with the English patterns.",
+              "",
+              "Comma-separated. A folder listed inside another listed folder wins over it.",
+            ],
             default: "ccna, c_cpp, misc, development, psychology, security, networking, projects, network_designs",
           },
         ],
@@ -1073,7 +1093,9 @@ const GROUPS = [
       {
         key: "subtleCallouts",
         name: "Subtle callouts",
-        desc: "Callouts of type example and important in pale gray instead of purple and cyan.",
+        desc: [
+          "Callouts of type example and important in pale gray instead of purple and cyan.",
+        ],
         css: CSS_SUBTLE_CALLOUTS,
         sliders: [
           { key: "calloutBg", name: "Background strength", unit: "%", min: 0, max: 20, step: 1, default: 6 },
@@ -1088,7 +1110,17 @@ const GROUPS = [
         key: "noteMinimap",
         name: "Minimap for notes",
         short: "A map of the note beside it, with a frame over the part in view.",
-        desc: "A strip beside every note (left or right), drawn from its text, with a frame over the part in view. Click, drag or scroll the wheel on it to move through the note; hovering names the heading there. The list button in the tab header (or the command Toggle minimap) shows or hides it for that note, remembered after a restart. The last slider trades smoothness in Reading view for less work while scrolling.",
+        desc: [
+          "A strip beside every note, drawn from its text, with a frame over the part in view.",
+          "",
+          "How to use:",
+          "Click or drag the strip, or scroll the wheel on it, to move through the note.",
+          "Hovering names the heading there.",
+          "The list button in the tab header, or the command Toggle minimap, shows or hides it for that note, remembered after a restart.",
+          "",
+          "Settings:",
+          "The last slider trades smoothness in Reading view for less work while scrolling.",
+        ],
         css: CSS_NOTE_MINIMAP,
         dropdowns: [
           { key: "minimapSide", name: "Side", options: { left: "Left", right: "Right" }, default: "left" },
@@ -1114,7 +1146,16 @@ const GROUPS = [
         key: "paragraphNumbers",
         name: "Paragraph numbers",
         short: "A faint number beside each paragraph, turned on per note.",
-        desc: "A small faint number left of every paragraph (Reading view and Live Preview), outside the text, so spacing does not change. Off in every note; the numbered-list button in the tab header (or the command Toggle paragraph numbers) turns it on or off for that note, remembered after a restart. While editing, a new paragraph gets its number when the note is saved.",
+        desc: [
+          "A small faint number left of every paragraph, in Reading view and Live Preview.",
+          "It sits outside the text, so the spacing does not change.",
+          "",
+          "How to use:",
+          "Off in every note. The numbered-list button in the tab header, or the command Toggle paragraph numbers, turns it on or off for that note, remembered after a restart.",
+          "",
+          "While editing:",
+          "A new paragraph gets its number when the note is saved.",
+        ],
         css: CSS_PARAGRAPH_NUMBERS,
         sliders: [
           { key: "paraNumberGap", name: "Gap between number and text", unit: "em", min: 0.2, max: 2, step: 0.1, default: 0.6 },
@@ -1125,7 +1166,10 @@ const GROUPS = [
         key: "keepEditingToolbar",
         name: "Keep the Editing Toolbar when the window loses focus",
         short: "The Editing Toolbar's top bar stays when Obsidian loses focus.",
-        desc: "The Editing Toolbar plugin hides its top bar while Obsidian is not the focused window; this keeps it shown.",
+        desc: [
+          "The Editing Toolbar plugin hides its top bar while Obsidian is not the focused window.",
+          "This keeps it shown.",
+        ],
         requires: [EDITING_TOOLBAR_PLUGIN],
       },
     ],
@@ -1136,33 +1180,45 @@ const GROUPS = [
       {
         key: "hideHelp",
         name: "Hide help button",
-        desc: "The question mark next to the settings gear, bottom left.",
+        desc: [
+          "Hides the question mark next to the settings gear, bottom left.",
+        ],
         css: hide(".workspace-drawer-vault-actions > .clickable-icon:first-child"),
       },
       {
         key: "ribbonSettingsButton",
         name: "Settings button in the ribbon",
-        desc: "A sliders icon in the left ribbon that opens these settings.",
+        desc: [
+          "A sliders icon in the left ribbon that opens these settings.",
+        ],
       },
       {
         key: "hideBacklinksTab",
         name: "Hide backlinks tab",
         short: "The backlinks tab icon in the right sidebar.",
-        desc: "The backlinks tab icon. Its view comes back on every start, so closing the tab does not last.",
+        desc: [
+          "Hides the backlinks tab icon.",
+          "",
+          "Its view comes back on every start, so closing the tab does not last.",
+        ],
         requires: [BACKLINKS_CORE],
         css: hide('.workspace-tab-header[data-type="backlink"]'),
       },
       {
         key: "hidePropertiesTab",
         name: "Hide properties tabs",
-        desc: "The all properties and file properties tab icons.",
+        desc: [
+          "Hides the all properties and file properties tab icons.",
+        ],
         requires: [PROPERTIES_CORE],
         css: hide('.workspace-tab-header[data-type="all-properties"], .workspace-tab-header[data-type="file-properties"]'),
       },
       {
         key: "hideOutgoingTab",
         name: "Hide outgoing links tab",
-        desc: "The outgoing links tab icon.",
+        desc: [
+          "Hides the outgoing links tab icon.",
+        ],
         requires: [OUTGOING_LINKS_CORE],
         default: false,
         css: hide('.workspace-tab-header[data-type="outgoing-link"]'),
@@ -1175,28 +1231,36 @@ const GROUPS = [
       {
         key: "hideBacklinks",
         name: "Hide backlinks count",
-        desc: "The number of backlinks.",
+        desc: [
+          "Hides the number of backlinks.",
+        ],
         requires: [BACKLINKS_CORE],
         css: hide(".status-bar-item.plugin-backlink"),
       },
       {
         key: "hideProperties",
         name: "Hide properties count",
-        desc: "The number of properties.",
+        desc: [
+          "Hides the number of properties.",
+        ],
         requires: [PROPERTIES_CORE],
         css: hide(".status-bar-item.plugin-properties"),
       },
       {
         key: "hideSync",
         name: "Hide sync icon",
-        desc: "The Obsidian Sync status icon.",
+        desc: [
+          "Hides the Obsidian Sync status icon.",
+        ],
         requires: [SYNC_CORE],
         css: hide(".status-bar-item.plugin-sync"),
       },
       {
         key: "hideEditingToolbar",
         name: "Hide Editing Toolbar button",
-        desc: "The Editing Toolbar plugin's menu button.",
+        desc: [
+          "Hides the Editing Toolbar plugin's menu button.",
+        ],
         requires: [EDITING_TOOLBAR_PLUGIN],
         css: hide(".status-bar-item.editingToolbar-statusbar-button"),
       },
@@ -1205,7 +1269,11 @@ const GROUPS = [
         key: "hideGitStatusIcon",
         name: "Hide Git status icon",
         short: "The Git plugin's ready or offline icon; its messages stay.",
-        desc: "The Git plugin's check (ready) or globe (offline) icon; its messages (commit, push, pull) stay.",
+        desc: [
+          "Hides the Git plugin's check (ready) or globe (offline) icon.",
+          "",
+          "Its messages (commit, push, pull) stay.",
+        ],
         requires: [GIT_PLUGIN],
         css: hide(".obsidian-git-statusbar-icon"),
         default: false, // shown unless turned on (2026-12-01)
@@ -1214,14 +1282,27 @@ const GROUPS = [
         key: "fontSizeButton",
         name: "Font size button",
         short: "A status bar button that changes the font size.",
-        desc: "A button with the font size; click it for up/down arrows and a slider, click again or elsewhere to collapse it.",
+        desc: [
+          "A status bar button with the font size.",
+          "",
+          "How to use:",
+          "Click it for up/down arrows and a slider.",
+          "Click it again, or anywhere else, to close them.",
+        ],
         css: CSS_FONT_SIZE_PANEL,
       },
       {
         key: "zoomButton",
         name: "Zoom button",
         short: "A status bar button that zooms the current tab.",
-        desc: "Shown for a note, PDF, image, docx or other file (not a canvas); click it for up/down arrows, a zoom slider for the whole tab and, outside notes, a Fit button. Ctrl + wheel outside notes: 5% per notch.",
+        desc: [
+          "A status bar button that zooms the current tab.",
+          "Shown for a note, PDF, image, docx or other file, not for a canvas.",
+          "",
+          "How to use:",
+          "Click it for up/down arrows and a zoom slider for the whole tab; outside notes, also a Fit button.",
+          "Outside notes, Ctrl + wheel zooms 5% per notch.",
+        ],
         requires: [DOCX_PART, EPUB_PART],
         css: CSS_ZOOM_PANEL,
       },
@@ -1229,7 +1310,13 @@ const GROUPS = [
         key: "wordCountDetails",
         name: "Word count details on hover",
         short: "Detailed counts in a tooltip on the word count.",
-        desc: "Hides the character count next to the word count; hovering the word count shows the words, characters, lines and paragraphs of the note or the selection in Reading view and in Source view, and the note's figures and links.",
+        desc: [
+          "Hides the character count next to the word count, and shows detailed counts when you hover the word count.",
+          "",
+          "The tooltip:",
+          "Words, characters, lines and paragraphs, in Reading view and in Source view, of the note or of the selection.",
+          "The note's figures and links.",
+        ],
         requires: [WORD_COUNT_CORE],
         css: CSS_WORD_COUNT_DETAILS,
       },
@@ -1237,7 +1324,11 @@ const GROUPS = [
         key: "gitMenu",
         name: "Git menu",
         short: "A menu of Git actions on the Git plugin's branch name.",
-        desc: "A click on the Git plugin's branch name opens a menu: commit, sync, pull, push, switch or create a branch, source control and history. Off: the click only switches branch.",
+        desc: [
+          "A click on the Git plugin's branch name opens a menu: commit, sync, pull, push, switch or create a branch, source control and history.",
+          "",
+          "Off: the click only switches branch.",
+        ],
         requires: [GIT_PLUGIN],
         css: CSS_GIT_MENU,
       },
@@ -1251,7 +1342,12 @@ const GROUPS = [
         key: "pdfViewportMarker",
         name: "Viewport marker in PDF thumbnails",
         short: "Marks the part of each page in view on the PDF thumbnails.",
-        desc: "In a PDF's thumbnail sidebar, marks the part of each page the main view shows: a frame over the thumbnail, or a bar on its left edge.",
+        desc: [
+          "In a PDF's thumbnail sidebar, marks the part of each page the main view shows.",
+          "",
+          "Style:",
+          "A frame over the thumbnail, or a bar on its left edge.",
+        ],
         css: CSS_PDF_VIEWPORT_MARKER,
         dropdowns: [
           { key: "pdfViewportMarkerStyle", name: "Marker style", options: { frame: "Frame", bar: "Bar" }, default: "frame" },
@@ -1269,7 +1365,9 @@ const GROUPS = [
       {
         key: "sideFigures",
         name: "Side figures",
-        desc: "![[fig|left]] and ![[fig|right]] float the figure beside the text. In another vault: embed figures as ![[fig|left]] or ![[fig|right]]; nothing else is needed.",
+        desc: [
+          "![[fig|left]] and ![[fig|right]] float the figure beside the text.",
+        ],
         css: CSS_SIDE_FIGURES,
         sliders: [
           { key: "figWidth", name: "Figure width", unit: "%", min: 25, max: 65, step: 1, default: 45 },
@@ -1279,12 +1377,20 @@ const GROUPS = [
       {
         key: "sideFiguresFullRender",
         name: "Keep notes with side figures fully rendered",
-        desc: "Notes with side figures stay rendered in full, so scrolling does not jump. In another vault: needs notes with side figures (the setting above); nothing else.",
+        desc: [
+          "Notes with side figures stay rendered in full, so scrolling does not jump.",
+          "",
+          "Needs notes with side figures.",
+        ],
       },
       {
         key: "mocLeftAlign",
         name: "Left-align MOC notes",
-        desc: "Notes tagged moc stay left-aligned and unhyphenated. In another vault: tag the MOC notes with moc in their frontmatter tags.",
+        desc: [
+          "Notes tagged moc stay left-aligned and unhyphenated.",
+          "",
+          "Tag the MOC notes with moc in their frontmatter tags.",
+        ],
         css: CSS_MOC_LEFT,
       },
       {
@@ -1293,7 +1399,12 @@ const GROUPS = [
         key: "hideImgFolders",
         name: "Hide img folders",
         short: "Every img folder hidden from the file explorer.",
-        desc: "Every folder named img, at any depth, disappears from the file explorer; the images inside still show in notes. In another vault: keep the images in folders named img; other folder names stay visible.",
+        desc: [
+          "Hides every folder named img, at any depth, from the file explorer.",
+          "The images inside still show in notes.",
+          "",
+          "Keep the images in folders named img; other folder names stay visible.",
+        ],
         css: hide(
           '.nav-folder:has(> .nav-folder-title[data-path="img"]), .nav-folder:has(> .nav-folder-title[data-path$="/img"])'
         ),
@@ -1308,20 +1419,37 @@ const GROUPS = [
         key: "doneMarks",
         name: "Done marks",
         short: "A green check before done notes in the file explorer.",
-        desc: "A green check before notes with done: true in the file explorer. Set it from the right-click menu or the command Toggle done. In another vault: works as is: done: true in a note's frontmatter, set from the right-click menu or the command.",
+        desc: [
+          "A green check before notes with done: true in the file explorer.",
+          "",
+          "How to use:",
+          "Set it from the right-click menu or the command Toggle done.",
+        ],
       },
       {
         key: "exerciseChecks",
         name: "Exercise checks",
         short: "A check to click before each exercise in exercise notes.",
-        desc: "In exercitii/ and exercises/ notes (Reading view): a circle before each **N.** exercise; click it to check and dim the exercise. All checked marks the note done. In another vault: put exercise notes in a folder named exercitii or exercises (at any depth), and start each exercise with a **N.** line (N its number); the checks are saved as done_ex in the note's frontmatter.",
+        desc: [
+          "In exercise notes, in Reading view: a circle before each **N.** exercise.",
+          "Click it to check and dim the exercise. All checked marks the note done.",
+          "",
+          "Put the exercise notes in a folder named exercitii or exercises (at any depth).",
+          "Start each exercise with a **N.** line, N its number.",
+          "The checks are saved as done_ex in the note's frontmatter.",
+        ],
         css: CSS_EXERCISE_CHECKS,
       },
       {
         key: "exerciseCounts",
         name: "Exercise counts",
         short: "[checked/total] before each exercise note in the file explorer.",
-        desc: "In the file explorer, [checked/total] before each exercise note; once all are checked, the count gives way to the done check. In another vault: needs the exercise notes described under Exercise checks.",
+        desc: [
+          "In the file explorer, [checked/total] before each exercise note.",
+          "Once all are checked, the count gives way to the done check.",
+          "",
+          "Needs the exercise notes described under Exercise checks.",
+        ],
       },
     ],
   },
@@ -1333,14 +1461,26 @@ const GROUPS = [
         key: "ticketBoardButton",
         name: "Ticket board button",
         short: "A ribbon button that opens the ticket board.",
-        desc: "A board icon in the left ribbon that opens the ticket queue's Kanban board (sire/tickets/ticket-queue.md). In another vault: needs the Kanban plugin and a board at sire/tickets/ticket-queue.md (the path is fixed in the plugin, BOARD_PATH).",
+        desc: [
+          "A board icon in the left ribbon that opens the ticket queue's Kanban board (sire/tickets/ticket-queue.md).",
+          "",
+          "Needs the Kanban plugin and a board at sire/tickets/ticket-queue.md; the path is fixed in the plugin (BOARD_PATH).",
+        ],
         requires: [KANBAN_PLUGIN, TICKET_BOARD_FILE],
       },
       {
         key: "ticketBoardLock",
         name: "Read-only ticket board",
         short: "No edits on the ticket board, which tickets.py rewrites.",
-        desc: "The board is rewritten by tickets.py after every change, so dragging or editing a card would be lost: this blocks both and hides the edit buttons. Tickets change only in the terminal. Its two lanes also share the full width. In another vault: needs the same board file; meant for a board a script rewrites, since it blocks every edit made in Obsidian.",
+        desc: [
+          "Blocks dragging and editing the cards of the ticket board, and hides the edit buttons.",
+          "Its two lanes also share the full width.",
+          "",
+          "Why:",
+          "tickets.py rewrites the board after every change, so a change made here would be lost. Tickets change only in the terminal.",
+          "",
+          "Needs the same board file; meant for a board a script rewrites.",
+        ],
         requires: [KANBAN_PLUGIN, TICKET_BOARD_FILE],
         css: CSS_BOARD_LOCK,
       },
@@ -1348,7 +1488,11 @@ const GROUPS = [
         key: "kanbanCompactHeader",
         name: "Compact Kanban lane headers",
         short: "Kanban lane titles on one line.",
-        desc: "The lane titles (Open, Blocked) take one line instead of several, on every Kanban board. In another vault: works on any Kanban board; only the Kanban plugin is needed.",
+        desc: [
+          "The lane titles (Open, Blocked) take one line instead of several, on every Kanban board.",
+          "",
+          "Works on any Kanban board; only the Kanban plugin is needed.",
+        ],
         requires: [KANBAN_PLUGIN],
         css: CSS_KANBAN_COMPACT_HEADER,
       },
@@ -1570,6 +1714,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.gitMenu = new GitMenu(this);
     this.gitMenu.setEnabled(this.settings.gitMenu);
     // Character count on hover: one document listener while on
+    this.styledTooltips = new StyledTooltips(this); // the word count and settings tooltips use it
     this.wordCountDetails = new WordCountDetails(this);
     this.wordCountDetails.setEnabled(this.settings.wordCountDetails);
     // Editing Toolbar kept on window blur: one window listener while on
@@ -2245,12 +2390,11 @@ const RESET_ICON = "lucide-rotate-ccw";
 const MISSING_PLUGIN_OPACITY = "0.5"; // a row with a missing requirement
 
 const TAB_GAP = "6px"; // space between the tab buttons
-const TAB_BAR_MARGIN = "12px"; // space under the tab bar
+const TAB_BAR_MARGIN = "12px"; // space under the search bar and under the tab bar
 const ACTIVE_TAB_CLASS = "mod-cta"; // Obsidian's accent button (1.15.1 app.css)
-// Before the tabs of the groups with vault: true
-const VAULT_GROUPS_LABEL = "This vault:";
 const INFO_ICON = "info"; // the button whose tooltip holds a setting's full explanation (Lucide, in Obsidian 1.15.1)
 const INFO_TOOLTIP_DELAY_MS = 500; // hover time before that tooltip shows (2026-12-02)
+const WIDE_TOOLTIP_CLASS = "mod-wide"; // Obsidian's wider tooltip, 400 px (1.15.1 app.css: .tooltip.mod-wide)
 const WARNING_BUTTON_CLASS = "mod-warning"; // Obsidian's red button (1.15.1 app.css: button.mod-warning)
 
 /* The confirmation asked after a click on "Reset all settings" (2026-12-01: a red button, checked after the press). An Obsidian Modal, not
@@ -2281,9 +2425,13 @@ class ResetAllModal extends Modal {
   }
 }
 
+/* A setting's explanation as text: GROUPS gives it as an array of lines
+   (what it does, then titled blocks, "" between blocks); "" for none */
+const descText = (desc) => (Array.isArray(desc) ? desc.join("\n") : desc || "");
+
 // Whether a search finds this item: its group, name, description or a sub-setting's name
 function itemMatches(group, item, query) {
-  const texts = [group.name, item.name, item.short || "", item.desc || "", ...subSettings(item).map((sub) => sub.name)];
+  const texts = [group.name, item.name, item.short || "", descText(item.desc), ...subSettings(item).map((sub) => sub.name)];
   return texts.some((text) => text.toLowerCase().includes(query));
 }
 
@@ -2297,11 +2445,10 @@ function itemMatches(group, item, query) {
    each with a reset button. The open tab and the search text are remembered
    while Obsidian runs (activeGroup, query), not saved. Typing redraws only
    the body, so the search field keeps the focus. 2026-12-02: the
-   groups with vault: true (built on this vault's layout) get a second row
-   of tabs behind a "This vault:" label, and each of their settings says
-   in its full explanation what another vault needs; every row shows a
-   one-line summary, and its info button the full explanation on hover
-   (describeRow). */
+   tabs stand in one row, the groups with vault: true
+   (built on this vault's layout) last (addTabBar); every row
+   shows a one-line summary, and its info button the full explanation on
+   hover (describeRow). */
 class InterfaceTweaksTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
@@ -2309,6 +2456,7 @@ class InterfaceTweaksTab extends PluginSettingTab {
     this.activeGroup = 0; // index in GROUPS of the open tab
     this.query = ""; // text in the search field
     this.bodyEl = null; // everything under the top bar, redrawn by drawBody()
+    this.itemsEl = null; // where the setting rows go (the body)
   }
 
   display() {
@@ -2340,8 +2488,10 @@ class InterfaceTweaksTab extends PluginSettingTab {
     resetButton.addEventListener("click", () => new ResetAllModal(this.app, () => this.resetAll()).open());
   }
 
+  // With a search: the matches of every group. Without: the tab bar, then the open group's settings
   drawBody() {
     this.bodyEl.empty();
+    this.itemsEl = this.bodyEl;
     const query = this.query.trim().toLowerCase();
     if (query) {
       this.drawSearchResults(query);
@@ -2358,10 +2508,10 @@ class InterfaceTweaksTab extends PluginSettingTab {
       const items = group.items.filter((item) => itemMatches(group, item, query));
       if (items.length === 0) continue;
       found += items.length;
-      new Setting(this.bodyEl).setName(group.name).setHeading();
+      new Setting(this.itemsEl).setName(group.name).setHeading();
       for (const item of items) this.addItem(item);
     }
-    if (found === 0) this.bodyEl.createEl("p", { text: `No setting matches "${this.query.trim()}".` });
+    if (found === 0) this.itemsEl.createEl("p", { text: `No setting matches "${this.query.trim()}".` });
   }
 
   addItem(item) {
@@ -2386,33 +2536,25 @@ class InterfaceTweaksTab extends PluginSettingTab {
     new Notice("Interface Tweaks: all settings reset to their defaults.");
   }
 
-  /* One button per group; the open one is highlighted, a click opens
-     another. Two rows (2026-12-02): the general groups, then the
-     groups for this vault's own layout behind a "This vault:" label, so
-     the two kinds never share a line. */
+  /* One button per group, in one row; the open one is highlighted, a click
+     opens another. The general groups come first, then, evenly spaced,
+     the groups for this vault's own layout (2026-12-02). A narrow
+     window wraps the buttons instead of overflowing. */
   addTabBar() {
-    const generalRow = this.addTabRow();
-    const vaultRow = this.addTabRow();
-    vaultRow.createSpan({ text: VAULT_GROUPS_LABEL, cls: "setting-item-description" });
+    const bar = this.bodyEl.createDiv();
+    bar.style.display = "flex";
+    bar.style.flexWrap = "wrap";
+    bar.style.alignItems = "center";
+    bar.style.gap = TAB_GAP;
+    bar.style.marginBottom = TAB_BAR_MARGIN;
     GROUPS.forEach((group, index) => {
-      const button = (group.vault ? vaultRow : generalRow).createEl("button", { text: group.name });
+      const button = bar.createEl("button", { text: group.name });
       if (index === this.activeGroup) button.addClass(ACTIVE_TAB_CLASS);
       button.addEventListener("click", () => {
         this.activeGroup = index;
         this.display();
       });
     });
-  }
-
-  // A row of tab buttons; a narrow window wraps the buttons instead of overflowing
-  addTabRow() {
-    const row = this.bodyEl.createDiv();
-    row.style.display = "flex";
-    row.style.flexWrap = "wrap";
-    row.style.alignItems = "center";
-    row.style.gap = TAB_GAP;
-    row.style.marginBottom = TAB_BAR_MARGIN;
-    return row;
   }
 
   async setAndSave(key, value) {
@@ -2422,8 +2564,8 @@ class InterfaceTweaksTab extends PluginSettingTab {
 
   // The item's own row: a dropdown, or else a toggle, with its explanation (describeRow)
   addMainRow(item) {
-    const row = new Setting(this.bodyEl).setName(item.name);
-    this.describeRow(row, item.short, item.desc);
+    const row = new Setting(this.itemsEl).setName(item.name);
+    this.describeRow(row, item.short, [...(item.desc || []), ...this.requirementLines(item)]);
     if (item.type === "dropdown") {
       row.addDropdown((dropdown) =>
         dropdown
@@ -2442,34 +2584,38 @@ class InterfaceTweaksTab extends PluginSettingTab {
     this.markRequirements(row, item);
   }
 
-  /* A tweak with requirements (see `requires` above GROUPS): its title ends
-     with them in brackets, italic, not bold, each followed by a green check
-     or a red x (2026-12-01). A missing requirement that is not a
-     `part` dims the row and locks its toggle; the saved value is kept, so
-     the tweak works again once the requirement is back. Checked each time
-     the tab is drawn, so reopening the tab is enough. Obsidian's CSS gives a
-     disabled setting row no look of its own, hence the opacity. */
+  /* The requirements of a tweak (see `requires` above GROUPS) as tooltip
+     lines, after its explanation (2026-12-02: moved from the title
+     into the info button): a "Requires:" block and an "Optional:" block
+     ("docx with X", for a `part`), each line ending in a check or an x,
+     which StyledTooltips colours green or red. Checked each time the tab
+     is drawn, so reopening the tab is enough. */
+  requirementLines(item) {
+    if (!item.requires) return [];
+    const mark = (requirement) => (requirement.isMet(this.app) ? MET_MARK : MISSING_MARK);
+    const required = item.requires.filter((requirement) => !requirement.part);
+    const optional = item.requires.filter((requirement) => requirement.part);
+    const lines = [];
+    if (required.length > 0) {
+      lines.push("", "Requires:", ...required.map((requirement) => `${requirement.text} ${mark(requirement)}`));
+    }
+    if (optional.length > 0) {
+      lines.push(
+        "",
+        "Optional:",
+        ...optional.map((requirement) => `${requirement.part} with ${requirement.text} ${mark(requirement)}`)
+      );
+    }
+    return lines;
+  }
+
+  /* A missing requirement that is not a `part` dims the row and locks its
+     toggle (2026-12-01); the saved value is kept, so the tweak works
+     again once the requirement is back. Obsidian's CSS gives a disabled
+     setting row no look of its own, hence the opacity. */
   markRequirements(row, item) {
-    if (!item.requires) return;
-    const noteEl = row.nameEl.createSpan();
-    noteEl.style.fontStyle = "italic";
-    noteEl.style.fontWeight = "normal";
-    noteEl.append(" (requires ");
-
-    let locked = false;
-    item.requires.forEach((requirement, index) => {
-      if (index > 0) noteEl.append(", ");
-      const forPart = requirement.part ? ` for ${requirement.part}` : "";
-      noteEl.append(`${requirement.text}${forPart} `);
-
-      const met = requirement.isMet(this.app);
-      const markEl = noteEl.createSpan({ text: met ? MET_MARK : MISSING_MARK });
-      markEl.style.color = met ? "var(--text-success)" : "var(--text-error)";
-      if (!met && !requirement.part) locked = true;
-    });
-    noteEl.append(")");
-
-    if (!locked) return;
+    const missing = (item.requires || []).some((requirement) => !requirement.part && !requirement.isMet(this.app));
+    if (!missing) return;
     row.settingEl.style.opacity = MISSING_PLUGIN_OPACITY;
     row.setDisabled(true); // Setting.setDisabled also disables the toggle or dropdown
   }
@@ -2485,29 +2631,41 @@ class InterfaceTweaksTab extends PluginSettingTab {
   }
 
   /* A row's explanation (2026-12-02: a clean page): one line, the
-     summary (short) or the explanation itself when it has none, cut with
-     "..." if the window is narrow; and an info button whose tooltip, after
+     summary (short) or else the explanation's first line, cut with "..."
+     if the window is narrow; and an info button whose tooltip, after
      INFO_TOOLTIP_DELAY_MS, holds the full explanation (setTooltip's delay
-     option, 1.15.1 app.js). While searching, the full text shows instead,
-     since the match may be in it. Added before the row's control, so the
-     button sits left of it. */
-  describeRow(row, short, full) {
+     option, 1.15.1 app.js), laid out by StyledTooltips in Obsidian's wide
+     tooltip (mod-wide, 1.15.1 app.css). While searching, the full text
+     shows in the row instead, since the match may be in it. Added before
+     the row's control, so the button sits left of it. desc: the item's
+     explanation, an array of lines (see GROUPS). */
+  describeRow(row, short, desc) {
+    const full = descText(desc);
     if (!full) return;
     if (this.query.trim()) {
       row.setDesc(full);
+      row.descEl.style.whiteSpace = "pre-line"; // keep its line breaks
       return;
     }
-    row.setDesc(short ?? full);
+    const oneLine = short ?? full.split("\n")[0];
+    row.setDesc(oneLine);
+    // Nothing more to say (2026-12-02): no info button, and the line may wrap, since nothing else shows the rest
+    if (full === oneLine) return;
     const descStyle = row.descEl.style;
     descStyle.whiteSpace = "nowrap";
     descStyle.overflow = "hidden";
     descStyle.textOverflow = "ellipsis";
     row.infoEl.style.minWidth = "0"; // lets the text column shrink below its one-line width, so the "..." shows
-    row.addExtraButton((button) => button.setIcon(INFO_ICON).setTooltip(full, { delay: INFO_TOOLTIP_DELAY_MS }));
+    row.addExtraButton((button) =>
+      button.setIcon(INFO_ICON).setTooltip(full, {
+        delay: INFO_TOOLTIP_DELAY_MS,
+        classes: [STYLED_TOOLTIP_CLASS, WIDE_TOOLTIP_CLASS],
+      })
+    );
   }
 
   addTextRow(textField) {
-    const row = new Setting(this.bodyEl).setName(textField.name);
+    const row = new Setting(this.itemsEl).setName(textField.name);
     this.markSubRow(row);
     this.describeRow(row, textField.short, textField.desc);
     row.addText((text) => {
@@ -2521,7 +2679,7 @@ class InterfaceTweaksTab extends PluginSettingTab {
 
   // A choice between a few options, under its toggle (e.g. the PDF viewport marker's style)
   addDropdownRow(dropdown) {
-    const row = new Setting(this.bodyEl)
+    const row = new Setting(this.itemsEl)
       .setName(dropdown.name)
       .setDesc(`Default: ${dropdown.options[dropdown.default]}`);
     this.markSubRow(row);
@@ -2537,7 +2695,7 @@ class InterfaceTweaksTab extends PluginSettingTab {
   addSliderRow(slider) {
     // The row's name shows the current value, so it is rebuilt on every change
     const label = () => `${slider.name}: ${this.plugin.settings[slider.key]} ${slider.unit}`;
-    const row = new Setting(this.bodyEl)
+    const row = new Setting(this.itemsEl)
       .setName(label())
       .setDesc(`Default: ${slider.default} ${slider.unit}`);
     this.markSubRow(row);
@@ -3099,8 +3257,6 @@ const GIT_COMMAND_PREFIX = `${GIT_PLUGIN.id}:`;
 const WORD_COUNT_ITEM = ".status-bar-item.plugin-word-count"; // core plugin item: "plugin-" + its id (1.15.1 app.js)
 // Hover time before the tooltip shows (2026-12-01); setTooltip stores it in data-tooltip-delay
 const WORD_COUNT_TOOLTIP_DELAY_MS = 1000;
-const WORD_COUNT_TOOLTIP_CLASS = "interface-tweaks-word-count-tooltip"; // on the counts tooltip, styled by CSS_WORD_COUNT_DETAILS
-const WORD_COUNT_TITLE_CLASS = "interface-tweaks-word-count-title"; // a block title line in it
 // What setTooltip writes on an element: text, side, delay (Obsidian tooltips, 1.15.1 app.js)
 const TOOLTIP_ATTRIBUTES = ["aria-label", "data-tooltip-position", "data-tooltip-delay"];
 // Obsidian's image file types (1.15.1 app.js): an embed of one of these is a figure
@@ -3237,18 +3393,78 @@ class KeepEditingToolbar {
   }
 }
 
+/* Tooltips with a layout (2026-12-02): the word count's counts and
+   the settings' full explanations. A tooltip's text is plain (setText,
+   1.15.1 app.js), so its lines cannot be styled by CSS alone. A tooltip
+   created with STYLED_TOOLTIP_CLASS (setTooltip's classes option) is
+   rebuilt as one element per line: left-aligned, a block title (a line
+   ending in ":") bold in the accent colour, a check or an x at a line's
+   end green or red, an empty line kept one line
+   tall. Obsidian adds the tooltip to document.body, or sets new text in
+   the one already shown; both are childList changes, which the observers
+   see as a microtask, before the next paint. Same lines and font size, so
+   the tooltip keeps the size Obsidian placed it by. Inline styles, so it
+   needs no tweak's CSS to be on. Always on: only body's own children are
+   watched (not its subtree, which would see every change in the app). */
+const STYLED_TOOLTIP_CLASS = "interface-tweaks-styled-tooltip";
+
+class StyledTooltips {
+  constructor(plugin) {
+    this.tooltipEl = null; // the styled tooltip being watched for new text
+    this.bodyObserver = new MutationObserver((mutations) => this.onBodyChange(mutations));
+    this.tooltipObserver = new MutationObserver(() => this.styleTooltip(this.tooltipEl));
+    this.bodyObserver.observe(document.body, { childList: true });
+    plugin.register(() => {
+      this.bodyObserver.disconnect();
+      this.tooltipObserver.disconnect();
+    });
+  }
+
+  // A styled tooltip was added: style it and watch it for new text while it shows
+  onBodyChange(mutations) {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (!(node instanceof HTMLElement) || !node.classList.contains(STYLED_TOOLTIP_CLASS)) continue;
+        this.tooltipObserver.disconnect();
+        this.tooltipEl = node;
+        this.styleTooltip(node);
+        this.tooltipObserver.observe(node, { childList: true });
+      }
+    }
+  }
+
+  // Rebuild the text as lines (see above); the arrow element Obsidian adds stays last
+  styleTooltip(tooltipEl) {
+    if (!tooltipEl?.classList.contains(STYLED_TOOLTIP_CLASS)) return;
+    const textNodes = [...tooltipEl.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE);
+    if (textNodes.length === 0) return; // already rebuilt: this was our own change
+    const text = textNodes.map((node) => node.textContent).join("");
+    for (const node of textNodes) node.remove();
+    tooltipEl.style.textAlign = "left";
+    const arrowEl = tooltipEl.querySelector(".tooltip-arrow");
+    for (const line of text.split("\n")) {
+      // A no-break space keeps an empty line one line tall
+      const lineEl = createDiv({ text: line === "" ? " " : line });
+      // A requirement line ends in a check or an x (InterfaceTweaksTab.requirementLines): green or red
+      const endMark = [MET_MARK, MISSING_MARK].find((mark) => line.endsWith(` ${mark}`));
+      if (endMark) {
+        lineEl.setText(line.slice(0, -endMark.length));
+        const markEl = lineEl.createSpan({ text: endMark });
+        markEl.style.color = endMark === MET_MARK ? "var(--text-success)" : "var(--text-error)";
+      }
+      if (line.endsWith(":")) {
+        lineEl.style.fontWeight = "var(--font-bold)";
+        lineEl.style.color = "var(--text-accent)";
+      }
+      tooltipEl.insertBefore(lineEl, arrowEl);
+    }
+  }
+}
+
 class WordCountDetails {
   constructor(plugin) {
     this.plugin = plugin;
     this.abort = null; // AbortController of the listener while on
-    /* Styling the tooltip (2026-12-02: titles easier to spot). Its
-       text is plain (setText, 1.15.1 app.js), so lines cannot be styled by
-       CSS alone. Obsidian adds the tooltip to document.body, or sets new
-       text in the one already shown; both are childList changes, which
-       these observers see as a microtask, before the next paint. */
-    this.bodyObserver = new MutationObserver((mutations) => this.onBodyChange(mutations));
-    this.tooltipObserver = new MutationObserver(() => this.styleTooltip(this.tooltipEl));
-    this.tooltipEl = null; // the counts tooltip being watched
   }
 
   setEnabled(enabled) {
@@ -3258,14 +3474,9 @@ class WordCountDetails {
         capture: true,
         signal: this.abort.signal,
       });
-      // Only body's own children: the tooltip is one of them (not subtree, which would see every change in the app)
-      this.bodyObserver.observe(document.body, { childList: true });
     } else if (!enabled && this.abort) {
       this.abort.abort();
       this.abort = null;
-      this.bodyObserver.disconnect();
-      this.tooltipObserver.disconnect();
-      this.tooltipEl = null;
       const itemEl = document.querySelector(WORD_COUNT_ITEM);
       // Take back the tooltip setTooltip wrote
       if (itemEl) {
@@ -3280,39 +3491,8 @@ class WordCountDetails {
     setTooltip(itemEl, this.tooltipText(itemEl), {
       placement: "top",
       delay: WORD_COUNT_TOOLTIP_DELAY_MS,
-      classes: [WORD_COUNT_TOOLTIP_CLASS], // put on the tooltip element (data-tooltip-classes)
+      classes: [STYLED_TOOLTIP_CLASS], // its lines laid out by StyledTooltips
     });
-  }
-
-  // A counts tooltip was added: style it and watch it for new text while it shows
-  onBodyChange(mutations) {
-    for (const mutation of mutations) {
-      for (const node of mutation.addedNodes) {
-        if (!(node instanceof HTMLElement) || !node.classList.contains(WORD_COUNT_TOOLTIP_CLASS)) continue;
-        this.tooltipObserver.disconnect();
-        this.tooltipEl = node;
-        this.styleTooltip(node);
-        this.tooltipObserver.observe(node, { childList: true });
-      }
-    }
-  }
-
-  /* Rebuild the tooltip's text as one element per line, a block title
-     (a line ending in ":") with WORD_COUNT_TITLE_CLASS. Same lines, same
-     font size: the tooltip keeps the size Obsidian placed it by. The
-     arrow element Obsidian adds stays last. */
-  styleTooltip(tooltipEl) {
-    if (!tooltipEl?.classList.contains(WORD_COUNT_TOOLTIP_CLASS)) return;
-    const textNodes = [...tooltipEl.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE);
-    if (textNodes.length === 0) return; // already rebuilt: this was our own change
-    const text = textNodes.map((node) => node.textContent).join("");
-    for (const node of textNodes) node.remove();
-    const arrowEl = tooltipEl.querySelector(".tooltip-arrow");
-    for (const line of text.split("\n")) {
-      const lineEl = createDiv({ text: line });
-      if (line.endsWith(":")) lineEl.classList.add(WORD_COUNT_TITLE_CLASS);
-      tooltipEl.insertBefore(lineEl, arrowEl);
-    }
   }
 
   /* Three blocks, one count per line (2026-12-02):
