@@ -757,15 +757,14 @@ const CSS_NOTE_MINIMAP = (settings) => {
   transition: none;
 }
 
-/* A note just opened in the tab (NoteMinimaps.openingStep): the strip's
-   content stays hidden until the scroll Obsidian restores is in place
-   (visibility keeps every box, so nothing shifts), and the frame snaps
-   there instead of sliding from the last note's place */
-.interface-tweaks-minimap-opening > * {
-  visibility: hidden;
-}
-
+/* A note just opened in the tab (NoteMinimaps.openingStep): the frame
+   stays hidden until the scroll Obsidian restores is in place (visibility
+   keeps its box, so nothing shifts), and snaps there instead of sliding
+   from the last note's place. The lines show at once: 2026-12-02,
+   with everything hidden a big note's strip came after its text, since
+   Reading view ends a render only once the whole note is done. */
 .interface-tweaks-minimap-opening .interface-tweaks-minimap-frame {
+  visibility: hidden;
   transition: none;
 }
 
@@ -4002,7 +4001,7 @@ class PdfViewportMarkers {
    the strip follows light and dark mode. A frame with the PDF marker's look
    covers the lines on screen, from the top line to the bottom one
    (minimapFrameHeight), and glides to a new place or size; a note just
-   opened in the tab shows its strip only once in place (openingStep). Lines the note
+   opened in the tab shows its frame only once in place (openingStep). Lines the note
    does not show (a collapsed callout's body, a folded heading or list,
    %% comments in Reading view) take no rows on the strip, so the strip
    matches the screen (NoteMinimaps.applyLayout). When the note is taller
@@ -4087,7 +4086,7 @@ const MINIMAP_LABEL_CLASS = "interface-tweaks-minimap-label"; // the heading lab
 const MINIMAP_LABEL_SHOWN_CLASS = "interface-tweaks-minimap-label-shown";
 const MINIMAP_OVER_FRAME_CLASS = "interface-tweaks-minimap-over-frame"; // pointer over the frame: grab cursor
 const MINIMAP_DRAGGING_CLASS = "interface-tweaks-minimap-dragging"; // frame held: grabbing cursor
-const MINIMAP_OPENING_CLASS = "interface-tweaks-minimap-opening"; // a new note: strip hidden until placed (openingStep)
+const MINIMAP_OPENING_CLASS = "interface-tweaks-minimap-opening"; // a new note: frame hidden until placed (openingStep)
 // px per line for a wheel that reports lines (deltaMode 1); a chosen value, one wheel line of text
 const MINIMAP_WHEEL_LINE_PX = 40;
 // Time constant of the frame's glide (glideStep): 95% of the way in 210 ms (2026-12-02: was 50, smoother)
@@ -4658,7 +4657,7 @@ class NoteMinimaps {
           const replaced = !update.docChanged && state.cmDoc !== null && update.state.doc !== state.cmDoc;
           state.cmDoc = update.state.doc;
           if (replaced) {
-            this.readText(state, update.state.doc.toString());
+            this.readText(state, update.state.doc.toString(), true);
             continue;
           }
           if (update.selectionSet) this.markChanged(view, false);
@@ -4774,7 +4773,7 @@ class NoteMinimaps {
       frameHeight: null, // the frame's height as shown, gliding toward the rows on screen (minimapFrameHeight)
       glideTime: null, // when the glide last moved (performance.now, ms)
       glideMode: null, // the mode the glide ran in; a switch jumps
-      opening: null, // a new note's step until its strip shows: "load", "restore", "reveal", or null (openingStep)
+      opening: null, // a new note's step until its frame shows (openingStep), or null
       // While dragging: { grab, height, frameTop } (see onPointerDown); null otherwise
       drag: null,
     };
@@ -4869,8 +4868,16 @@ class NoteMinimaps {
      window). An empty read of a file that is not empty on disk is therefore
      read again shortly, up to MINIMAP_EMPTY_READ_RETRIES times. text: the
      note's text when the caller already has it (a new note loaded into
-     the editor, see the constructor). */
-  readText(state, text = state.view.getViewData()) {
+     the editor, see the constructor). newDocument: that text is a note
+     just loaded, so its strip opens (openingStep) even when the path is
+     the one parsed last. 2026-12-02: after a click in the file
+     explorer, Reading view showed a frame over most of the strip until a
+     scroll. The explorer calls openFile and, without waiting for it,
+     setActiveLeaf; loadFile sets view.file before it reads the text
+     (1.15.1 app.js), so "file-open" ran readText with the new path and
+     the old note's text, and the new text then came as the same note:
+     drawn at once from an emptied Reading view (see openingStep). */
+  readText(state, text = state.view.getViewData(), newDocument = false) {
     const path = state.view.file?.path ?? null;
     // Typing reads the same text twice (editor-change, then the autosave's modify): parse it once
     if (text !== "" && text === state.text && path === state.path) {
@@ -4892,11 +4899,13 @@ class NoteMinimaps {
     } else {
       state.emptyReads = 0;
     }
-    // Another note in the tab: it may be one whose strip is hidden (applyVisibility also asks for a draw)
-    if (otherNote) {
-      // Hidden until its restored scroll is in place (openingStep)
+    // Frame hidden until its restored scroll is in place (openingStep)
+    if (otherNote || newDocument) {
       state.opening = "load";
       state.stripEl.classList.add(MINIMAP_OPENING_CLASS);
+    }
+    // Another note in the tab: it may be one whose strip is hidden (applyVisibility also asks for a draw)
+    if (otherNote) {
       this.applyVisibility(state);
     } else {
       this.markChanged(state.view, true);
@@ -5131,7 +5140,8 @@ class NoteMinimaps {
     if (top === null) return null;
     const measuredBottom = readingLineAtHeight(state.renderer, scrollTop + clientHeight);
     const bottom = measuredBottom ?? top + (scrollHeight > 0 ? (clientHeight / scrollHeight) * lineCount : 0);
-    return { top, bottom };
+    // measured: false when the bottom is the scroll-fraction stand-in (openingStep waits for the render then)
+    return { top, bottom, measured: measuredBottom !== null };
   }
 
   // Draw once more after intervalMs without a new estimate: that draw reads the line exactly
@@ -5202,7 +5212,7 @@ class NoteMinimaps {
     }
     setStyle(canvasEl, "transform", `translateY(${placement.shift}px)`);
     this.placeCursor(state, mode, state.paintedOffset - placement.shift);
-    if (opening) this.openingStep(state, mode);
+    if (opening) this.openingStep(state, mode, viewport);
   }
 
   /* A new note in the tab, shown only once in place (2026-12-02:
@@ -5217,32 +5227,54 @@ class NoteMinimaps {
      requestMeasure, all in the same measure pass), an animation frame that
      may run after this draw's; Reading view scrolls once its render is
      done (applyScrollDelayed -> renderer.onRendered). So while opening the
-     strip's content is hidden (MINIMAP_OPENING_CLASS), every draw snaps
+     frame is hidden (MINIMAP_OPENING_CLASS; the lines show), every draw snaps
      (draw), and each draw takes one step:
      - "load", the first draw: wait for the restore. Reading view with a
        render pending: behind Obsidian's own scroll callback (onRendered
        runs its callbacks in order); otherwise the next frame, which comes
-       after CodeMirror's measure of this one.
+       after CodeMirror's measure of this one. While the text is still ""
+       (a note still loading, readText reads it again), wait for it here:
+       the text's arrival draws again (2026-12-02: a new tab in
+       Reading view showed the empty strip, then a frame over the whole
+       strip until a scroll. Read before its first render, the Reading
+       view has no sections and scrolls no further than it shows, so the
+       fallback in readingExactViewport puts the bottom line at the note's
+       end; once the strip is shown, nothing draws again when that render
+       ends).
      - "restore": the scroll is in place and this draw snapped to it. Show
-       the strip a frame later, not now: a transition takes its duration
+       the frame one frame later, not now: a transition takes its duration
        from the style after the change (CSS Transitions 1, "Starting of
        transitions"), so removing the class along with a snap would slide
-       the frame there after all.
+       the frame there after all. Except in Reading view when this draw's
+       viewport is not measured (readingExactViewport fell back to the
+       scroll fraction) and a render is pending again: wait for that render
+       once more ("remeasure"), then go on. 2026-12-02: after every
+       switch the frame was about twice too tall until a scroll. The
+       renderer can mark every section unmeasured right after a render it
+       completed and render once more: its clear(), run on every note
+       loaded, zeroes renderedWidth, so the next renderer.onResize (the
+       workspace's requestResize, a 0 ms timer) runs resetCompute and
+       queueRender (1.15.1 app.js); nothing draws the strip again when
+       that render ends.
      - "reveal": show it.
      The renderer's rendered and onRendered are internal: without them,
      the next frame. */
-  openingStep(state, mode) {
-    if (state.opening === "load") {
-      state.opening = "restore";
+  openingStep(state, mode, viewport) {
+    // Draw again once a pending Reading view render ends; false (nothing booked) when none is pending
+    const afterRender = () => {
       const renderer = state.renderer;
       const renderPending =
         mode === "preview" && Array.isArray(renderer?.rendered) && typeof renderer.onRendered === "function";
-      if (renderPending) {
-        renderer.onRendered(() => this.markChanged(state.view, false));
-      } else {
-        this.markChanged(state.view, false);
-      }
-    } else if (state.opening === "restore") {
+      if (renderPending) renderer.onRendered(() => this.markChanged(state.view, false));
+      return renderPending;
+    };
+    if (state.opening === "load") {
+      if (state.emptyReads > 0) return; // still loading (see above)
+      state.opening = "restore";
+      if (!afterRender()) this.markChanged(state.view, false);
+    } else if (state.opening === "restore" && viewport?.measured === false && afterRender()) {
+      state.opening = "remeasure";
+    } else if (state.opening === "restore" || state.opening === "remeasure") {
       state.opening = "reveal";
       this.markChanged(state.view, false);
     } else {
