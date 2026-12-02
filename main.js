@@ -757,6 +757,18 @@ const CSS_NOTE_MINIMAP = (settings) => {
   transition: none;
 }
 
+/* A note just opened in the tab (NoteMinimaps.openingStep): the strip's
+   content stays hidden until the scroll Obsidian restores is in place
+   (visibility keeps every box, so nothing shifts), and the frame snaps
+   there instead of sliding from the last note's place */
+.interface-tweaks-minimap-opening > * {
+  visibility: hidden;
+}
+
+.interface-tweaks-minimap-opening .interface-tweaks-minimap-frame {
+  transition: none;
+}
+
 .interface-tweaks-minimap-cursor {
   position: absolute;
   left: 0;
@@ -1761,7 +1773,6 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.setUpHyphenation();
 
     this.applyCss();
-    this.app.workspace.onLayoutReady(() => this.apply());
     this.registerEvent(
       this.app.workspace.on("layout-change", () => {
         this.patchAll();
@@ -1801,6 +1812,12 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Paragraph numbers: a post-processor numbers the paragraphs, a header button per note tab shows them
     this.paragraphNumbers = new ParagraphNumbers(this);
     this.app.workspace.onLayoutReady(() => this.paragraphNumbers.setEnabled(this.settings.paragraphNumbers));
+    /* Last, after every setup above: enabled while Obsidian runs, the layout
+       is already ready and onLayoutReady calls back at once, so apply()
+       must find the exercise counts, the font size button and the rest in
+       place (2026-12-02: turning the plugin on crashed with
+       "exerciseNumbersByPath is not iterable") */
+    this.app.workspace.onLayoutReady(() => this.apply());
   }
 
   setUpHyphenation() {
@@ -3984,7 +4001,8 @@ class PdfViewportMarkers {
    frontmatter get their own colour, read from the theme's CSS variables, so
    the strip follows light and dark mode. A frame with the PDF marker's look
    covers the lines on screen, from the top line to the bottom one
-   (minimapFrameHeight), and glides to a new place or size. Lines the note
+   (minimapFrameHeight), and glides to a new place or size; a note just
+   opened in the tab shows its strip only once in place (openingStep). Lines the note
    does not show (a collapsed callout's body, a folded heading or list,
    %% comments in Reading view) take no rows on the strip, so the strip
    matches the screen (NoteMinimaps.applyLayout). When the note is taller
@@ -4069,6 +4087,7 @@ const MINIMAP_LABEL_CLASS = "interface-tweaks-minimap-label"; // the heading lab
 const MINIMAP_LABEL_SHOWN_CLASS = "interface-tweaks-minimap-label-shown";
 const MINIMAP_OVER_FRAME_CLASS = "interface-tweaks-minimap-over-frame"; // pointer over the frame: grab cursor
 const MINIMAP_DRAGGING_CLASS = "interface-tweaks-minimap-dragging"; // frame held: grabbing cursor
+const MINIMAP_OPENING_CLASS = "interface-tweaks-minimap-opening"; // a new note: strip hidden until placed (openingStep)
 // px per line for a wheel that reports lines (deltaMode 1); a chosen value, one wheel line of text
 const MINIMAP_WHEEL_LINE_PX = 40;
 // Time constant of the frame's glide (glideStep): 95% of the way in 210 ms (2026-12-02: was 50, smoother)
@@ -4755,6 +4774,7 @@ class NoteMinimaps {
       frameHeight: null, // the frame's height as shown, gliding toward the rows on screen (minimapFrameHeight)
       glideTime: null, // when the glide last moved (performance.now, ms)
       glideMode: null, // the mode the glide ran in; a switch jumps
+      opening: null, // a new note's step until its strip shows: "load", "restore", "reveal", or null (openingStep)
       // While dragging: { grab, height, frameTop } (see onPointerDown); null otherwise
       drag: null,
     };
@@ -4874,6 +4894,9 @@ class NoteMinimaps {
     }
     // Another note in the tab: it may be one whose strip is hidden (applyVisibility also asks for a draw)
     if (otherNote) {
+      // Hidden until its restored scroll is in place (openingStep)
+      state.opening = "load";
+      state.stripEl.classList.add(MINIMAP_OPENING_CLASS);
       this.applyVisibility(state);
     } else {
       this.markChanged(state.view, true);
@@ -5132,7 +5155,8 @@ class NoteMinimaps {
     const { width, height } = state.size;
 
     const mode = this.modeOf(state);
-    const viewport = this.viewportOf(state, mode, repaint);
+    const opening = state.opening !== null; // a new note: exact reads, and the frame snaps (openingStep)
+    const viewport = this.viewportOf(state, mode, repaint || opening);
     const { rowStart } = state.parsed;
     const hasView = viewport !== null;
     // While dragging, the frame sits where the pointer holds it (see dragGeometry)
@@ -5141,9 +5165,11 @@ class NoteMinimaps {
     const targetHeight = minimapFrameHeight(rowStart, viewport?.top ?? 0, viewport?.bottom ?? 0, height);
     const modeChanged = mode !== state.glideMode;
     this.glide(state, targetTop, targetHeight, {
-      // The top jumps on a new text or size, a mode switch, a drag; the height only on a mode switch
-      jumpTop: repaint || modeChanged || !!dragged,
-      jumpHeight: modeChanged,
+      /* The top jumps on a new text or size, a mode switch, a drag; the
+         height on a mode switch; both while a new note opens, so it shows
+         with its own size, not the last note's growing into it */
+      jumpTop: repaint || modeChanged || !!dragged || opening,
+      jumpHeight: modeChanged || opening,
       holdHeight: !!dragged, // under the pointer the frame keeps the size it was grabbed with
     });
     state.glideMode = mode;
@@ -5176,6 +5202,53 @@ class NoteMinimaps {
     }
     setStyle(canvasEl, "transform", `translateY(${placement.shift}px)`);
     this.placeCursor(state, mode, state.paintedOffset - placement.shift);
+    if (opening) this.openingStep(state, mode);
+  }
+
+  /* A new note in the tab, shown only once in place (2026-12-02:
+     going back to a note showed the strip at the top, then moving to where
+     the note had been scrolled; and the frame changed size right after
+     every switch, gliding from the last note's height). Obsidian restores a
+     note's scroll after loading its text: the leaf's setViewState awaits
+     view.setState, which loads the text (setViewData, where readText sees
+     the new note), then calls setEphemeralState({ scroll }) (1.15.1
+     app.js). Editing mode scrolls there in CodeMirror's next measure
+     (applyScroll: scrollIntoView, then scrollTop in a nested
+     requestMeasure, all in the same measure pass), an animation frame that
+     may run after this draw's; Reading view scrolls once its render is
+     done (applyScrollDelayed -> renderer.onRendered). So while opening the
+     strip's content is hidden (MINIMAP_OPENING_CLASS), every draw snaps
+     (draw), and each draw takes one step:
+     - "load", the first draw: wait for the restore. Reading view with a
+       render pending: behind Obsidian's own scroll callback (onRendered
+       runs its callbacks in order); otherwise the next frame, which comes
+       after CodeMirror's measure of this one.
+     - "restore": the scroll is in place and this draw snapped to it. Show
+       the strip a frame later, not now: a transition takes its duration
+       from the style after the change (CSS Transitions 1, "Starting of
+       transitions"), so removing the class along with a snap would slide
+       the frame there after all.
+     - "reveal": show it.
+     The renderer's rendered and onRendered are internal: without them,
+     the next frame. */
+  openingStep(state, mode) {
+    if (state.opening === "load") {
+      state.opening = "restore";
+      const renderer = state.renderer;
+      const renderPending =
+        mode === "preview" && Array.isArray(renderer?.rendered) && typeof renderer.onRendered === "function";
+      if (renderPending) {
+        renderer.onRendered(() => this.markChanged(state.view, false));
+      } else {
+        this.markChanged(state.view, false);
+      }
+    } else if (state.opening === "restore") {
+      state.opening = "reveal";
+      this.markChanged(state.view, false);
+    } else {
+      state.opening = null;
+      state.stripEl.classList.remove(MINIMAP_OPENING_CLASS);
+    }
   }
 
   /* Place the strip over the content and measure both. Only on a repaint
