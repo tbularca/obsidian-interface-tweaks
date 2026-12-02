@@ -151,7 +151,10 @@
 
    There is no node on this machine. `gjs main.js` parses the whole file
    before running it: a SyntaxError means broken code, while
-   "ReferenceError: require is not defined" means the syntax is fine. */
+   "ReferenceError: require is not defined" means the syntax is fine.
+   The pure functions have gjs tests in the repository,
+   interface-tweaks/tests/ (not tracked there):
+   tests/run_tests.sh [main.js] runs them, on this copy before an export. */
 const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField } = require("obsidian");
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration, EditorView } = require("@codemirror/view");
@@ -700,10 +703,17 @@ const CSS_NOTE_MINIMAP = (settings) => {
   touch-action: none;
 }
 
+/* Taller than the strip by MINIMAP_PAINT_MARGIN_PX above and below, and
+   moved by transform while scrolling: painted again only after it moved a
+   margin's worth (NoteMinimaps.draw) */
 .interface-tweaks-minimap canvas {
   display: block;
+  position: absolute;
+  left: 0;
+  top: -${MINIMAP_PAINT_MARGIN_PX}px;
   width: 100%;
-  height: 100%;
+  height: calc(100% + ${2 * MINIMAP_PAINT_MARGIN_PX}px);
+  will-change: transform;
 }
 
 .interface-tweaks-minimap-frame {
@@ -984,22 +994,37 @@ const MISSING_MARK = "✗"; // ballot x
 
 const GROUPS = [
   {
-    name: "Reading view",
+    name: "Text",
     items: [
       {
-        key: "sideFigures",
-        name: "Side figures",
-        desc: "![[fig|left]] and ![[fig|right]] float the figure beside the text.",
-        css: CSS_SIDE_FIGURES,
+        key: "widerText",
+        name: "Wider text",
+        desc: "Text width and side margins (Obsidian default: 700 px and 32 px).",
+        css: CSS_WIDER_TEXT,
         sliders: [
-          { key: "figWidth", name: "Figure width", unit: "%", min: 25, max: 65, step: 1, default: 45 },
-          { key: "figGap", name: "Gap between figure and text", unit: "em", min: 0.4, max: 3, step: 0.1, default: 1.4 },
+          { key: "textWidth", name: "Text width", unit: "px", min: 600, max: 1100, step: 10, default: 750 },
+          { key: "sideMargin", name: "Side margins", unit: "px", min: 8, max: 48, step: 2, default: 28 },
         ],
       },
       {
-        key: "sideFiguresFullRender",
-        name: "Keep notes with side figures fully rendered",
-        desc: "Notes with side figures stay rendered in full, so scrolling does not jump.",
+        key: "textAlign",
+        type: "dropdown",
+        name: "Text alignment",
+        short: "Ragged right or justified paragraphs and list items.",
+        desc: "Paragraphs and list items. Justified: the blocks beside a side figure stay ragged right.",
+        options: { ragged: "Ragged right", justified: "Justified" },
+        default: "justified",
+        css: CSS_ALIGN,
+      },
+      {
+        key: "compactProse",
+        name: "Compact prose spacing",
+        short: "Less space between plain paragraphs.",
+        desc: "Less space between plain paragraphs (paragraphs with inline math follow Compact math spacing).",
+        css: CSS_COMPACT_PROSE,
+        sliders: [
+          { key: "proseParaMargin", name: "Margin of plain paragraphs", unit: "rem", min: 0, max: 1, step: 0.05, default: 0.5 },
+        ],
       },
       {
         key: "compactMath",
@@ -1012,26 +1037,9 @@ const GROUPS = [
         ],
       },
       {
-        key: "compactProse",
-        name: "Compact prose spacing",
-        desc: "Less space between plain paragraphs (paragraphs with inline math follow Compact math spacing).",
-        css: CSS_COMPACT_PROSE,
-        sliders: [
-          { key: "proseParaMargin", name: "Margin of plain paragraphs", unit: "rem", min: 0, max: 1, step: 0.05, default: 0.5 },
-        ],
-      },
-      {
-        key: "textAlign",
-        type: "dropdown",
-        name: "Text alignment",
-        desc: "Paragraphs and list items. Justified: the blocks beside a side figure stay ragged right.",
-        options: { ragged: "Ragged right", justified: "Justified" },
-        default: "justified",
-        css: CSS_ALIGN,
-      },
-      {
         key: "hyphenation",
         name: "Hyphenation",
+        short: "Long words split at line ends, in Romanian or English by folder.",
         desc: "Long words split at line ends by TeX patterns, with either alignment. The language comes from the folder lists below.",
         sliders: [
           { key: "hyphMinWord", name: "Shortest word to hyphenate", unit: "letters", min: 4, max: 12, step: 1, default: 6 },
@@ -1049,36 +1057,17 @@ const GROUPS = [
           {
             key: "romanianFolders",
             name: "Romanian folders",
+            short: "Folders hyphenated in Romanian.",
             desc: "Comma-separated vault folders hyphenated with the Romanian patterns.",
             default: "Y1H1_analiza, Y1H1_algad, Y1H1_pclp, Y1H1_eia, Y1H1_infoap, Y1H1_engleza, Y1H1_gac, matematica_baza, materii",
           },
           {
             key: "englishFolders",
             name: "English folders",
+            short: "Folders hyphenated in English.",
             desc: "Comma-separated vault folders hyphenated with the English patterns. A folder listed inside another listed folder wins over it.",
             default: "ccna, c_cpp, misc, development, psychology, security, networking, projects, network_designs",
           },
-        ],
-      },
-      {
-        key: "mocLeftAlign",
-        name: "Left-align MOC notes",
-        desc: "Notes tagged moc stay left-aligned and unhyphenated.",
-        css: CSS_MOC_LEFT,
-      },
-    ],
-  },
-  {
-    name: "Editor and Reading view",
-    items: [
-      {
-        key: "widerText",
-        name: "Wider text",
-        desc: "Text width and side margins (Obsidian default: 700 px and 32 px).",
-        css: CSS_WIDER_TEXT,
-        sliders: [
-          { key: "textWidth", name: "Text width", unit: "px", min: 600, max: 1100, step: 10, default: 750 },
-          { key: "sideMargin", name: "Side margins", unit: "px", min: 8, max: 48, step: 2, default: 28 },
         ],
       },
       {
@@ -1090,16 +1079,16 @@ const GROUPS = [
           { key: "calloutBg", name: "Background strength", unit: "%", min: 0, max: 20, step: 1, default: 6 },
         ],
       },
-      {
-        key: "keepEditingToolbar",
-        name: "Keep the Editing Toolbar when the window loses focus",
-        desc: "The Editing Toolbar plugin hides its top bar while Obsidian is not the focused window; this keeps it shown.",
-        requires: [EDITING_TOOLBAR_PLUGIN],
-      },
+    ],
+  },
+  {
+    name: "Note tools",
+    items: [
       {
         key: "noteMinimap",
         name: "Minimap for notes",
-        desc: "A strip beside every note (left or right), drawn from its text, with a frame over the part in view (exact while editing, approximate in Reading view). Click or drag it to scroll; the list button in the tab header shows or hides it for that tab.",
+        short: "A map of the note beside it, with a frame over the part in view.",
+        desc: "A strip beside every note (left or right), drawn from its text, with a frame over the part in view. Click, drag or scroll the wheel on it to move through the note; hovering names the heading there. The list button in the tab header (or the command Toggle minimap) shows or hides it for that note, remembered after a restart. The last slider trades smoothness in Reading view for less work while scrolling.",
         css: CSS_NOTE_MINIMAP,
         dropdowns: [
           { key: "minimapSide", name: "Side", options: { left: "Left", right: "Right" }, default: "left" },
@@ -1109,22 +1098,40 @@ const GROUPS = [
           // 100% = the first look (plain text at 0.45 alpha); 30% by default, subtler (2026-12-01)
           { key: "minimapTextOpacity", name: "Minimap text opacity", unit: "%", min: 10, max: 100, step: 5, default: 30 },
           { key: "minimapMarkerStrength", name: "Marker strength", unit: "%", min: 50, max: 150, step: 5, default: 90 },
+          // How often Reading view's exact top line is read while scrolling (NoteMinimaps.readingViewTop; 2026-12-02)
+          {
+            key: "minimapReadingLightness",
+            name: "Reading view: smooth (0%) to light (100%)",
+            unit: "%",
+            min: 0,
+            max: 100,
+            step: 10,
+            default: 30,
+          },
         ],
       },
       {
         key: "paragraphNumbers",
         name: "Paragraph numbers",
-        desc: "A small faint number left of every paragraph (Reading view and Live Preview), outside the text, so spacing does not change. Off in every note; the numbered-list button in the tab header turns it on or off for that note. While editing, a new paragraph gets its number when the note is saved.",
+        short: "A faint number beside each paragraph, turned on per note.",
+        desc: "A small faint number left of every paragraph (Reading view and Live Preview), outside the text, so spacing does not change. Off in every note; the numbered-list button in the tab header (or the command Toggle paragraph numbers) turns it on or off for that note, remembered after a restart. While editing, a new paragraph gets its number when the note is saved.",
         css: CSS_PARAGRAPH_NUMBERS,
         sliders: [
           { key: "paraNumberGap", name: "Gap between number and text", unit: "em", min: 0.2, max: 2, step: 0.1, default: 0.6 },
           { key: "paraNumberOpacity", name: "Number opacity", unit: "%", min: 20, max: 100, step: 5, default: 60 },
         ],
       },
+      {
+        key: "keepEditingToolbar",
+        name: "Keep the Editing Toolbar when the window loses focus",
+        short: "The Editing Toolbar's top bar stays when Obsidian loses focus.",
+        desc: "The Editing Toolbar plugin hides its top bar while Obsidian is not the focused window; this keeps it shown.",
+        requires: [EDITING_TOOLBAR_PLUGIN],
+      },
     ],
   },
   {
-    name: "Left sidebar",
+    name: "Sidebars",
     items: [
       {
         key: "hideHelp",
@@ -1133,28 +1140,14 @@ const GROUPS = [
         css: hide(".workspace-drawer-vault-actions > .clickable-icon:first-child"),
       },
       {
-        // CSS only: the folders stay on disk, so image embeds and links keep working (2026-12-01).
-        // data-path is the folder's vault path: "img" at the root, "<parent>/img" anywhere below.
-        key: "hideImgFolders",
-        name: "Hide img folders",
-        desc: "Every folder named img, at any depth, disappears from the file explorer; the images inside still show in notes.",
-        css: hide(
-          '.nav-folder:has(> .nav-folder-title[data-path="img"]), .nav-folder:has(> .nav-folder-title[data-path$="/img"])'
-        ),
-      },
-      {
         key: "ribbonSettingsButton",
         name: "Settings button in the ribbon",
         desc: "A sliders icon in the left ribbon that opens these settings.",
       },
-    ],
-  },
-  {
-    name: "Right sidebar",
-    items: [
       {
         key: "hideBacklinksTab",
         name: "Hide backlinks tab",
+        short: "The backlinks tab icon in the right sidebar.",
         desc: "The backlinks tab icon. Its view comes back on every start, so closing the tab does not last.",
         requires: [BACKLINKS_CORE],
         css: hide('.workspace-tab-header[data-type="backlink"]'),
@@ -1211,6 +1204,7 @@ const GROUPS = [
         // The Git plugin's status item: icon div + text div, classes "obsidian-git-statusbar-" + icon/text (its main.js)
         key: "hideGitStatusIcon",
         name: "Hide Git status icon",
+        short: "The Git plugin's ready or offline icon; its messages stay.",
         desc: "The Git plugin's check (ready) or globe (offline) icon; its messages (commit, push, pull) stay.",
         requires: [GIT_PLUGIN],
         css: hide(".obsidian-git-statusbar-icon"),
@@ -1219,19 +1213,22 @@ const GROUPS = [
       {
         key: "fontSizeButton",
         name: "Font size button",
+        short: "A status bar button that changes the font size.",
         desc: "A button with the font size; click it for up/down arrows and a slider, click again or elsewhere to collapse it.",
         css: CSS_FONT_SIZE_PANEL,
       },
       {
         key: "zoomButton",
         name: "Zoom button",
+        short: "A status bar button that zooms the current tab.",
         desc: "Shown for a note, PDF, image, docx or other file (not a canvas); click it for up/down arrows, a zoom slider for the whole tab and, outside notes, a Fit button. Ctrl + wheel outside notes: 5% per notch.",
         requires: [DOCX_PART, EPUB_PART],
         css: CSS_ZOOM_PANEL,
       },
       {
         key: "wordCountDetails",
-        name: "Character count on hover",
+        name: "Word count details on hover",
+        short: "Detailed counts in a tooltip on the word count.",
         desc: "Hides the character count next to the word count; hovering the word count shows the words, characters, lines and paragraphs of the note or the selection in Reading view and in Source view, and the note's figures and links.",
         requires: [WORD_COUNT_CORE],
         css: CSS_WORD_COUNT_DETAILS,
@@ -1239,6 +1236,7 @@ const GROUPS = [
       {
         key: "gitMenu",
         name: "Git menu",
+        short: "A menu of Git actions on the Git plugin's branch name.",
         desc: "A click on the Git plugin's branch name opens a menu: commit, sync, pull, push, switch or create a branch, source control and history. Off: the click only switches branch.",
         requires: [GIT_PLUGIN],
         css: CSS_GIT_MENU,
@@ -1252,6 +1250,7 @@ const GROUPS = [
       {
         key: "pdfViewportMarker",
         name: "Viewport marker in PDF thumbnails",
+        short: "Marks the part of each page in view on the PDF thumbnails.",
         desc: "In a PDF's thumbnail sidebar, marks the part of each page the main view shows: a frame over the thumbnail, or a bar on its left edge.",
         css: CSS_PDF_VIEWPORT_MARKER,
         dropdowns: [
@@ -1264,46 +1263,92 @@ const GROUPS = [
     ],
   },
   {
+    name: "Figures and MOCs",
+    vault: true,
+    items: [
+      {
+        key: "sideFigures",
+        name: "Side figures",
+        desc: "![[fig|left]] and ![[fig|right]] float the figure beside the text. In another vault: embed figures as ![[fig|left]] or ![[fig|right]]; nothing else is needed.",
+        css: CSS_SIDE_FIGURES,
+        sliders: [
+          { key: "figWidth", name: "Figure width", unit: "%", min: 25, max: 65, step: 1, default: 45 },
+          { key: "figGap", name: "Gap between figure and text", unit: "em", min: 0.4, max: 3, step: 0.1, default: 1.4 },
+        ],
+      },
+      {
+        key: "sideFiguresFullRender",
+        name: "Keep notes with side figures fully rendered",
+        desc: "Notes with side figures stay rendered in full, so scrolling does not jump. In another vault: needs notes with side figures (the setting above); nothing else.",
+      },
+      {
+        key: "mocLeftAlign",
+        name: "Left-align MOC notes",
+        desc: "Notes tagged moc stay left-aligned and unhyphenated. In another vault: tag the MOC notes with moc in their frontmatter tags.",
+        css: CSS_MOC_LEFT,
+      },
+      {
+        // CSS only: the folders stay on disk, so image embeds and links keep working (2026-12-01).
+        // data-path is the folder's vault path: "img" at the root, "<parent>/img" anywhere below.
+        key: "hideImgFolders",
+        name: "Hide img folders",
+        short: "Every img folder hidden from the file explorer.",
+        desc: "Every folder named img, at any depth, disappears from the file explorer; the images inside still show in notes. In another vault: keep the images in folders named img; other folder names stay visible.",
+        css: hide(
+          '.nav-folder:has(> .nav-folder-title[data-path="img"]), .nav-folder:has(> .nav-folder-title[data-path$="/img"])'
+        ),
+      },
+    ],
+  },
+  {
     name: "Progress",
+    vault: true,
     items: [
       {
         key: "doneMarks",
         name: "Done marks",
-        desc: "A green check before notes with done: true in the file explorer. Set it from the right-click menu or the command Toggle done.",
+        short: "A green check before done notes in the file explorer.",
+        desc: "A green check before notes with done: true in the file explorer. Set it from the right-click menu or the command Toggle done. In another vault: works as is: done: true in a note's frontmatter, set from the right-click menu or the command.",
       },
       {
         key: "exerciseChecks",
         name: "Exercise checks",
-        desc: "In exercitii/ and exercises/ notes (Reading view): a circle before each **N.** exercise; click it to check and dim the exercise. All checked marks the note done.",
+        short: "A check to click before each exercise in exercise notes.",
+        desc: "In exercitii/ and exercises/ notes (Reading view): a circle before each **N.** exercise; click it to check and dim the exercise. All checked marks the note done. In another vault: put exercise notes in a folder named exercitii or exercises (at any depth), and start each exercise with a **N.** line (N its number); the checks are saved as done_ex in the note's frontmatter.",
         css: CSS_EXERCISE_CHECKS,
       },
       {
         key: "exerciseCounts",
         name: "Exercise counts",
-        desc: "In the file explorer, [checked/total] before each exercise note; once all are checked, the count gives way to the done check.",
+        short: "[checked/total] before each exercise note in the file explorer.",
+        desc: "In the file explorer, [checked/total] before each exercise note; once all are checked, the count gives way to the done check. In another vault: needs the exercise notes described under Exercise checks.",
       },
     ],
   },
   {
     name: "Tickets",
+    vault: true,
     items: [
       {
         key: "ticketBoardButton",
         name: "Ticket board button",
-        desc: "A board icon in the left ribbon that opens the ticket queue's Kanban board (sire/tickets/ticket-queue.md).",
+        short: "A ribbon button that opens the ticket board.",
+        desc: "A board icon in the left ribbon that opens the ticket queue's Kanban board (sire/tickets/ticket-queue.md). In another vault: needs the Kanban plugin and a board at sire/tickets/ticket-queue.md (the path is fixed in the plugin, BOARD_PATH).",
         requires: [KANBAN_PLUGIN, TICKET_BOARD_FILE],
       },
       {
         key: "ticketBoardLock",
         name: "Read-only ticket board",
-        desc: "The board is rewritten by tickets.py after every change, so dragging or editing a card would be lost: this blocks both and hides the edit buttons. Tickets change only in the terminal. Its two lanes also share the full width.",
+        short: "No edits on the ticket board, which tickets.py rewrites.",
+        desc: "The board is rewritten by tickets.py after every change, so dragging or editing a card would be lost: this blocks both and hides the edit buttons. Tickets change only in the terminal. Its two lanes also share the full width. In another vault: needs the same board file; meant for a board a script rewrites, since it blocks every edit made in Obsidian.",
         requires: [KANBAN_PLUGIN, TICKET_BOARD_FILE],
         css: CSS_BOARD_LOCK,
       },
       {
         key: "kanbanCompactHeader",
         name: "Compact Kanban lane headers",
-        desc: "The lane titles (Open, Blocked) take one line instead of several, on every Kanban board.",
+        short: "Kanban lane titles on one line.",
+        desc: "The lane titles (Open, Blocked) take one line instead of several, on every Kanban board. In another vault: works on any Kanban board; only the Kanban plugin is needed.",
         requires: [KANBAN_PLUGIN],
         css: CSS_KANBAN_COMPACT_HEADER,
       },
@@ -1755,6 +1800,75 @@ module.exports = class InterfaceTweaks extends Plugin {
       })
     );
     this.addDoneMenuAndCommand();
+    this.addPaletteCommands();
+  }
+
+  /* Command palette entries for the tweaks' buttons (2026-12-02), so
+     each can get a hotkey. Obsidian puts the plugin's name before each one
+     ("Interface Tweaks: Toggle minimap"; 1.15.1 app.js, addCommand). A
+     command is listed only while its tweak is on and has something to act
+     on (checkCallback), and does what the button does. Toggle done and Open
+     the ticket board are added with their own features. */
+  addPaletteCommands() {
+    const activeNote = () => {
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      return view?.file ? view : null;
+    };
+    // id, name, whether it can run now, what it does
+    const commands = [
+      [
+        "toggle-minimap",
+        "Toggle minimap",
+        () => this.noteMinimaps?.enabled && activeNote(),
+        () => this.noteMinimaps.toggleView(activeNote()),
+      ],
+      [
+        "toggle-paragraph-numbers",
+        "Toggle paragraph numbers",
+        () => this.paragraphNumbers?.enabled && activeNote(),
+        () => this.paragraphNumbers.toggleNote(activeNote()),
+      ],
+      [
+        "font-size-increase",
+        "Increase font size",
+        () => this.settings.fontSizeButton,
+        () => this.fontSizeButton.stepSize(FONT_SIZE_STEP),
+      ],
+      [
+        "font-size-decrease",
+        "Decrease font size",
+        () => this.settings.fontSizeButton,
+        () => this.fontSizeButton.stepSize(-FONT_SIZE_STEP),
+      ],
+      [
+        "font-size-reset",
+        "Reset font size",
+        () => this.settings.fontSizeButton,
+        () => this.fontSizeButton.setSize(FONT_SIZE_DEFAULT),
+      ],
+      // Zoom: the tab the zoom button works on (ZoomButton.view: the last tab that shows a file, not a canvas)
+      ["zoom-in", "Zoom in", () => this.zoomButton?.view, () => this.zoomButton.stepZoom(ZOOM_STEP)],
+      ["zoom-out", "Zoom out", () => this.zoomButton?.view, () => this.zoomButton.stepZoom(-ZOOM_STEP)],
+      ["zoom-reset", "Reset zoom", () => this.zoomButton?.view, () => this.zoomButton.setZoom(ZOOM_DEFAULT)],
+      [
+        "zoom-fit",
+        "Fit to page",
+        // A note wraps to the tab already, so it has no Fit (as in the zoom panel)
+        () => this.zoomButton?.view && this.zoomButton.view.file?.extension !== NOTE_EXTENSION,
+        () => this.zoomButton.fitToPage(),
+      ],
+    ];
+    for (const [id, name, canRun, run] of commands) {
+      this.addCommand({
+        id,
+        name,
+        checkCallback: (checking) => {
+          if (!canRun()) return false;
+          if (!checking) run();
+          return true;
+        },
+      });
+    }
   }
 
   // The right-click menu item in the file explorer and the command Toggle done
@@ -2133,6 +2247,10 @@ const MISSING_PLUGIN_OPACITY = "0.5"; // a row with a missing requirement
 const TAB_GAP = "6px"; // space between the tab buttons
 const TAB_BAR_MARGIN = "12px"; // space under the tab bar
 const ACTIVE_TAB_CLASS = "mod-cta"; // Obsidian's accent button (1.15.1 app.css)
+// Before the tabs of the groups with vault: true
+const VAULT_GROUPS_LABEL = "This vault:";
+const INFO_ICON = "info"; // the button whose tooltip holds a setting's full explanation (Lucide, in Obsidian 1.15.1)
+const INFO_TOOLTIP_DELAY_MS = 500; // hover time before that tooltip shows (2026-12-02)
 const WARNING_BUTTON_CLASS = "mod-warning"; // Obsidian's red button (1.15.1 app.css: button.mod-warning)
 
 /* The confirmation asked after a click on "Reset all settings" (2026-12-01: a red button, checked after the press). An Obsidian Modal, not
@@ -2165,7 +2283,7 @@ class ResetAllModal extends Modal {
 
 // Whether a search finds this item: its group, name, description or a sub-setting's name
 function itemMatches(group, item, query) {
-  const texts = [group.name, item.name, item.desc || "", ...subSettings(item).map((sub) => sub.name)];
+  const texts = [group.name, item.name, item.short || "", item.desc || "", ...subSettings(item).map((sub) => sub.name)];
   return texts.some((text) => text.toLowerCase().includes(query));
 }
 
@@ -2178,7 +2296,12 @@ function itemMatches(group, item, query) {
    and under an item that is on, a row per dropdown, text field and slider,
    each with a reset button. The open tab and the search text are remembered
    while Obsidian runs (activeGroup, query), not saved. Typing redraws only
-   the body, so the search field keeps the focus. */
+   the body, so the search field keeps the focus. 2026-12-02: the
+   groups with vault: true (built on this vault's layout) get a second row
+   of tabs behind a "This vault:" label, and each of their settings says
+   in its full explanation what another vault needs; every row shows a
+   one-line summary, and its info button the full explanation on hover
+   (describeRow). */
 class InterfaceTweaksTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
@@ -2254,22 +2377,25 @@ class InterfaceTweaksTab extends PluginSettingTab {
      replaced, so any code that read plugin.settings earlier sees the new values. */
   async resetAll() {
     const settings = this.plugin.settings;
+    const noteState = settings[NOTE_STATE_KEY]; // per-note flags are not settings (NoteFlags): kept
     for (const key of Object.keys(settings)) delete settings[key];
     Object.assign(settings, DEFAULTS);
+    if (noteState) settings[NOTE_STATE_KEY] = noteState;
     await this.plugin.save();
     this.display();
     new Notice("Interface Tweaks: all settings reset to their defaults.");
   }
 
-  // One button per group; the open one is highlighted, a click opens another
+  /* One button per group; the open one is highlighted, a click opens
+     another. Two rows (2026-12-02): the general groups, then the
+     groups for this vault's own layout behind a "This vault:" label, so
+     the two kinds never share a line. */
   addTabBar() {
-    const bar = this.bodyEl.createDiv();
-    bar.style.display = "flex";
-    bar.style.flexWrap = "wrap"; // narrow window: the buttons wrap instead of overflowing
-    bar.style.gap = TAB_GAP;
-    bar.style.marginBottom = TAB_BAR_MARGIN;
+    const generalRow = this.addTabRow();
+    const vaultRow = this.addTabRow();
+    vaultRow.createSpan({ text: VAULT_GROUPS_LABEL, cls: "setting-item-description" });
     GROUPS.forEach((group, index) => {
-      const button = bar.createEl("button", { text: group.name });
+      const button = (group.vault ? vaultRow : generalRow).createEl("button", { text: group.name });
       if (index === this.activeGroup) button.addClass(ACTIVE_TAB_CLASS);
       button.addEventListener("click", () => {
         this.activeGroup = index;
@@ -2278,14 +2404,26 @@ class InterfaceTweaksTab extends PluginSettingTab {
     });
   }
 
+  // A row of tab buttons; a narrow window wraps the buttons instead of overflowing
+  addTabRow() {
+    const row = this.bodyEl.createDiv();
+    row.style.display = "flex";
+    row.style.flexWrap = "wrap";
+    row.style.alignItems = "center";
+    row.style.gap = TAB_GAP;
+    row.style.marginBottom = TAB_BAR_MARGIN;
+    return row;
+  }
+
   async setAndSave(key, value) {
     this.plugin.settings[key] = value;
     await this.plugin.save();
   }
 
-  // The item's own row: a dropdown, or else a toggle
+  // The item's own row: a dropdown, or else a toggle, with its explanation (describeRow)
   addMainRow(item) {
-    const row = new Setting(this.bodyEl).setName(item.name).setDesc(item.desc);
+    const row = new Setting(this.bodyEl).setName(item.name);
+    this.describeRow(row, item.short, item.desc);
     if (item.type === "dropdown") {
       row.addDropdown((dropdown) =>
         dropdown
@@ -2346,9 +2484,32 @@ class InterfaceTweaksTab extends PluginSettingTab {
     row.settingEl.style.borderInlineStart = SUB_SETTING_BAR;
   }
 
+  /* A row's explanation (2026-12-02: a clean page): one line, the
+     summary (short) or the explanation itself when it has none, cut with
+     "..." if the window is narrow; and an info button whose tooltip, after
+     INFO_TOOLTIP_DELAY_MS, holds the full explanation (setTooltip's delay
+     option, 1.15.1 app.js). While searching, the full text shows instead,
+     since the match may be in it. Added before the row's control, so the
+     button sits left of it. */
+  describeRow(row, short, full) {
+    if (!full) return;
+    if (this.query.trim()) {
+      row.setDesc(full);
+      return;
+    }
+    row.setDesc(short ?? full);
+    const descStyle = row.descEl.style;
+    descStyle.whiteSpace = "nowrap";
+    descStyle.overflow = "hidden";
+    descStyle.textOverflow = "ellipsis";
+    row.infoEl.style.minWidth = "0"; // lets the text column shrink below its one-line width, so the "..." shows
+    row.addExtraButton((button) => button.setIcon(INFO_ICON).setTooltip(full, { delay: INFO_TOOLTIP_DELAY_MS }));
+  }
+
   addTextRow(textField) {
-    const row = new Setting(this.bodyEl).setName(textField.name).setDesc(textField.desc);
+    const row = new Setting(this.bodyEl).setName(textField.name);
     this.markSubRow(row);
+    this.describeRow(row, textField.short, textField.desc);
     row.addText((text) => {
       text
         .setValue(this.plugin.settings[textField.key])
@@ -3593,7 +3754,9 @@ class PdfViewportMarkers {
      applyScroll(line) is the inverse (1.15.1 app.js; the view's own
      getScroll and applyScroll call these). Before the sections are
      measured getScroll returns null, and the scroll fraction times the
-     number of source lines stands in.
+     number of source lines stands in. getScroll costs real work per call,
+     so the "smooth to light" slider sets how often it runs while scrolling;
+     in between the line is estimated (readingViewTop).
    All are internal fields, checked before use: if an update renames them,
    that mode shows no frame (Reading view: falls back to the scroll
    fraction) and nothing breaks.
@@ -3617,8 +3780,10 @@ class PdfViewportMarkers {
    - text cursor: an editor update that set the selection (an
      EditorView.updateListener registered as an editor extension).
    Each of these only marks its tab as changed; one requestAnimationFrame
-   then moves the frame, and paints the canvas again only when the lines,
-   the size or the strip's own scroll changed. Frames, observers, colours
+   then moves the frame and the canvas (both by transform), and paints the
+   canvas again only when the lines or the size changed or the strip's own
+   scroll left the painted margin (canvasPlacement); sizes are measured
+   only then too (measureSize). Frames, observers, colours
    and pixel ratio come from the tab's own window, so a note in a popout
    works too (windowOf, WindowFrames).
 
@@ -3627,8 +3792,9 @@ class PdfViewportMarkers {
    lucide-layout-list, the icon of the PDF toolbar's sidebar toggle
    (app.js). While the strip shows, the button has is-active, the class the
    PDF toggle gets, which app.css colours with --icon-color-active. Hiding
-   is per tab and lasts while Obsidian runs (not saved); a new tab starts
-   with the strip shown. */
+   is per note and saved (NoteFlags, 2026-12-02; was per tab while
+   Obsidian ran): a hidden note shows no strip in any tab, after a restart
+   too; every other note shows it. */
 
 const MARKDOWN_VIEW_TYPE = "markdown"; // MarkdownView's view type (1.15.1 app.js: var Zs="markdown")
 const MINIMAP_CLASS = "interface-tweaks-minimap"; // the strip, styled by CSS_NOTE_MINIMAP
@@ -3645,6 +3811,10 @@ const MINIMAP_GLIDE_MS = 70;
 const MINIMAP_GLIDE_SNAP_PX = 0.5; // closer than this, the glide ends on its target
 // Longest time one glide step counts (glideStep): two frames at 60 fps, so a scroll from rest starts gently
 const MINIMAP_GLIDE_MAX_STEP_MS = 34;
+// Light end of the Reading view slider: an exact top line at most this often while scrolling (a chosen value)
+const MINIMAP_READING_MAX_INTERVAL_MS = 150;
+// Canvas drawn this far above and below the strip (CSS px), so a scroll of up to this much needs no new paint; a chosen value
+const MINIMAP_PAINT_MARGIN_PX = 400;
 // The frame's CSS transition between two updates (CSS_NOTE_MINIMAP); a chosen value, a few frames at 60 fps
 const MINIMAP_FRAME_TRANSITION_MS = 80;
 const MINIMAP_ICON = "lucide-layout-list"; // the PDF toolbar's sidebar toggle icon (1.15.1 app.js)
@@ -3814,6 +3984,19 @@ function minimapGeometryAt(rowStart, contentTop, frameHeight, stripHeight) {
   return { offset, top: clamp(contentTop - offset, 0, stripTravel), height: frameHeight };
 }
 
+/* Where the taller canvas goes for strip offset `offset` (CSS px), when it
+   was last painted around paintedOffset (null: never). paintAt: the offset
+   to paint it around now (rounded to device px, so its bars stay sharp),
+   or null when it still covers the strip: not forced, painted before, and
+   less than MINIMAP_PAINT_MARGIN_PX away. shift: the translateY that puts
+   the painted content in place, in whole device px. */
+function canvasPlacement(paintedOffset, offset, ratio, force) {
+  const toDevicePx = (px) => Math.round(px * ratio) / ratio;
+  const covered = paintedOffset !== null && Math.abs(offset - paintedOffset) <= MINIMAP_PAINT_MARGIN_PX;
+  const paintAt = force || !covered ? toDevicePx(offset) : null;
+  return { paintAt, shift: toDevicePx((paintAt ?? paintedOffset) - offset) };
+}
+
 /* One step of the frame's glide (2026-12-02: the frame jittered on a
    fast scroll). The line at the top of the tab moves unevenly on the strip:
    a figure is one row but half the tab, and the editor and the Reading view
@@ -3912,6 +4095,26 @@ function previewViewTop(renderer, lineCount) {
   return scrollHeight ? (scrollTop / scrollHeight) * lineCount : null;
 }
 
+/* Reading view between two exact reads (2026-12-02: the light side
+   of the "smooth to light" slider). getScroll walks the rendered sections
+   and measures the list items of the one at the top, every call; light
+   mode calls it at most every few frames and, in between, moves the last
+   exact line by the scroll since then, at the speed (source lines per px)
+   measured between the last two exact reads. */
+function estimateReadingLine(sample, linesPerPx, scrollTop, lineCount) {
+  return clamp(sample.line + (scrollTop - sample.scrollTop) * linesPerPx, 0, lineCount);
+}
+
+/* The speed for estimateReadingLine from two exact reads, or null when
+   they cannot give one: the scroll moved less than a px, or the line did
+   not move the same way (the page was rendered again in between) */
+function readingLinesPerPx(previous, line, scrollTop) {
+  const moved = scrollTop - previous.scrollTop;
+  if (Math.abs(moved) < 1) return null;
+  const rate = (line - previous.line) / moved;
+  return rate > 0 ? rate : null;
+}
+
 // The part of the note a scroller shows, 0 to 1 (1 when it does not scroll)
 function visibleFraction(scrollEl) {
   return scrollEl.scrollHeight > 0 ? scrollEl.clientHeight / scrollEl.scrollHeight : 1;
@@ -3948,6 +4151,55 @@ function paintMinimapLine(context, line, top, width, charPx, colors, opacity) {
   context.globalAlpha = 1;
 }
 
+/* Per-note on/off flags kept across restarts (2026-12-02): the paths
+   of the notes that have a flag, saved in data.json under
+   settings[NOTE_STATE_KEY][name]. They are not settings, so "Reset all"
+   keeps them (InterfaceTweaksTab.resetAll). A renamed note keeps its flag,
+   a deleted one loses it. Used by the minimap (hidden notes) and the
+   paragraph numbers (notes with numbers on). */
+const NOTE_STATE_KEY = "noteState";
+
+class NoteFlags {
+  // name: the list's key under NOTE_STATE_KEY; onRename: called when a flagged note was renamed
+  constructor(plugin, name, onRename) {
+    this.plugin = plugin;
+    this.name = name;
+    const saved = plugin.settings[NOTE_STATE_KEY]?.[name];
+    this.paths = new Set(Array.isArray(saved) ? saved : []);
+    plugin.registerEvent(
+      plugin.app.vault.on("rename", (file, oldPath) => {
+        if (!this.paths.delete(oldPath)) return;
+        this.paths.add(file.path);
+        this.save();
+        onRename();
+      })
+    );
+    plugin.registerEvent(
+      plugin.app.vault.on("delete", (file) => {
+        if (this.paths.delete(file.path)) this.save();
+      })
+    );
+  }
+
+  has(path) {
+    return this.paths.has(path);
+  }
+
+  // Flag the note, or take its flag away, and save
+  toggle(path) {
+    if (!this.paths.delete(path)) this.paths.add(path);
+    this.save();
+  }
+
+  /* Written straight to data.json: plugin.save() would also apply every
+     tweak again, which a note flag does not need */
+  save() {
+    const settings = this.plugin.settings;
+    settings[NOTE_STATE_KEY] = { ...settings[NOTE_STATE_KEY], [this.name]: [...this.paths].sort() };
+    this.plugin.saveData(settings).catch((error) => console.error("Interface Tweaks: could not save", error));
+  }
+}
+
 class NoteMinimaps {
   constructor(plugin) {
     this.app = plugin.app;
@@ -3955,7 +4207,8 @@ class NoteMinimaps {
     this.enabled = false; // the settings toggle, set by setEnabled()
     // view -> its strip, button, listeners and parsed lines (see follow()): the note tabs being followed
     this.followed = new Map();
-    this.hiddenViews = new WeakSet(); // tabs whose strip the header button hid; forgotten with the tab
+    // Notes whose strip the header button hid, saved; a renamed one stays hidden
+    this.hiddenNotes = new NoteFlags(plugin, "minimapHidden", () => this.refreshVisibility());
     // Tabs to draw on the next frame of their window; the flag: repaint the canvas too, not only the frame
     this.frames = new WindowFrames((view, repaint) => this.draw(view, repaint));
     this.textChangedViews = new Set(); // tabs whose text is read again when the timer fires
@@ -4119,7 +4372,11 @@ class NoteMinimaps {
       emptyReads: 0, // reads in a row that found "" in a non-empty file (see readText)
       text: null, // the text parsed last, so an unchanged read is skipped (see readText)
       geometry: null, // the strip's offset and frame as last drawn; null without a frame
-      paintedOffset: null, // the offset the canvas was last painted at
+      paintedOffset: null, // the strip offset the canvas was painted around (see draw)
+      size: null, // { top, width, height } of the strip in CSS px, measured on a repaint (measureSize)
+      readingSample: null, // Reading view's last exact top line: { time, line, scrollTop } (readingViewTop)
+      readingRate: null, // source lines per scrolled px between the last two exact reads, or null
+      settleTimer: null, // the exact read due once a light-mode scroll stops, or null
       cmDoc: cm?.state.doc ?? null, // the editor's document last seen, to spot a new note loaded (see the constructor)
       frameHeight: null, // the frame's height in px (see minimapFrameHeight); null: measure on the next draw
       frameMode: null, // the mode frameHeight was measured in
@@ -4157,6 +4414,7 @@ class NoteMinimaps {
   // Remove everything follow() added and give back the content's padding
   unfollow(view) {
     const state = this.followed.get(view);
+    if (state.settleTimer !== null) state.win.clearTimeout(state.settleTimer);
     state.abort.abort();
     state.resizeObserver.disconnect();
     state.modeObserver.disconnect();
@@ -4170,20 +4428,26 @@ class NoteMinimaps {
     this.textChangedViews.delete(view);
   }
 
-  // The header button: show or hide this tab's strip
+  // The header button: show or hide the strip of this tab's note, in every tab that has it
   toggleView(view) {
-    if (this.hiddenViews.has(view)) {
-      this.hiddenViews.delete(view);
-    } else {
-      this.hiddenViews.add(view);
-    }
-    const state = this.followed.get(view);
-    if (state) this.applyVisibility(state);
+    const path = view.file?.path;
+    if (!path) return;
+    this.hiddenNotes.toggle(path);
+    this.refreshVisibility();
+  }
+
+  refreshVisibility() {
+    for (const state of this.followed.values()) this.applyVisibility(state);
+  }
+
+  // True when the tab's note is one whose strip was hidden
+  isHidden(view) {
+    return !!view.file && this.hiddenNotes.has(view.file.path);
   }
 
   // Show the strip and reserve its width, or hide it and give the width back; the button follows
   applyVisibility(state) {
-    const hidden = this.hiddenViews.has(state.view);
+    const hidden = this.isHidden(state.view);
     state.stripEl.style.display = hidden ? "none" : "";
     // The strip's side gets its width, the other side its own padding back (the Side setting may have changed)
     const stripSide = this.plugin.settings.minimapSide === "right" ? "end" : "start";
@@ -4213,6 +4477,7 @@ class NoteMinimaps {
       state.emptyReads = 0;
       return;
     }
+    const otherNote = path !== state.path;
     state.path = path;
     state.text = text;
     state.parsed = parseMinimap(text);
@@ -4223,7 +4488,12 @@ class NoteMinimaps {
     } else {
       state.emptyReads = 0;
     }
-    this.markChanged(state.view, true);
+    // Another note in the tab: it may be one whose strip is hidden (applyVisibility also asks for a draw)
+    if (otherNote) {
+      this.applyVisibility(state);
+    } else {
+      this.markChanged(state.view, true);
+    }
   }
 
   // Read the tab's text again once it has been still for MINIMAP_TEXT_DELAY_MS (one timer for all tabs)
@@ -4260,11 +4530,44 @@ class NoteMinimaps {
     return mode === "source" ? state.cm.scrollDOM : state.previewEl;
   }
 
-  // The fractional source line at the top of the tab, or null
-  viewTopOf(state, mode) {
+  // The fractional source line at the top of the tab, or null; exact: no estimate (a new text or size)
+  viewTopOf(state, mode, exact) {
     if (mode === "source") return editorViewTop(state.cm);
-    if (mode === "preview") return previewViewTop(state.renderer, state.parsed.lines.length);
+    if (mode === "preview") return this.readingViewTop(state, exact);
     return null;
+  }
+
+  /* Reading view's top line, read exactly at most once per interval set by
+     the "smooth to light" slider (0%: every frame; 100%:
+     MINIMAP_READING_MAX_INTERVAL_MS) and estimated in between
+     (estimateReadingLine). An estimate also books one exact read for when
+     the scroll stops, so the frame never rests on an estimate. */
+  readingViewTop(state, exact) {
+    const lineCount = state.parsed.lines.length;
+    const scrollTop = state.previewEl.scrollTop;
+    const now = state.win.performance.now();
+    const intervalMs = (this.plugin.settings.minimapReadingLightness / 100) * MINIMAP_READING_MAX_INTERVAL_MS;
+    const last = state.readingSample;
+    if (exact || !last || now - last.time >= intervalMs) {
+      const line = previewViewTop(state.renderer, lineCount);
+      if (line === null) return null;
+      if (last) state.readingRate = readingLinesPerPx(last, line, scrollTop) ?? state.readingRate;
+      state.readingSample = { time: now, line, scrollTop };
+      return line;
+    }
+    this.settleLater(state, intervalMs);
+    // No speed measured yet: the note's average (source lines per px of its whole height)
+    const fallbackRate = state.previewEl.scrollHeight > 0 ? lineCount / state.previewEl.scrollHeight : 0;
+    return estimateReadingLine(last, state.readingRate ?? fallbackRate, scrollTop, lineCount);
+  }
+
+  // Draw once more after intervalMs without a new estimate: that draw reads the line exactly
+  settleLater(state, intervalMs) {
+    if (state.settleTimer !== null) state.win.clearTimeout(state.settleTimer);
+    state.settleTimer = state.win.setTimeout(() => {
+      state.settleTimer = null;
+      this.markChanged(state.view, false);
+    }, intervalMs);
   }
 
   /* Place the strip over the content's height, move the frame and the
@@ -4272,20 +4575,14 @@ class NoteMinimaps {
      strip's scroll changed */
   draw(view, repaint) {
     const state = this.followed.get(view);
-    if (!state || !state.parsed || this.hiddenViews.has(view)) return;
-    const { stripEl, frameEl } = state;
-    const contentEl = view.contentEl;
-    // Written only when changed: this runs every frame of a scroll, on the same thread as the editor
-    const stripTop = `${contentEl.offsetTop}px`;
-    const stripHeight = `${contentEl.offsetHeight}px`;
-    if (stripEl.style.top !== stripTop) stripEl.style.top = stripTop;
-    if (stripEl.style.height !== stripHeight) stripEl.style.height = stripHeight;
-    const width = stripEl.clientWidth;
-    const height = contentEl.offsetHeight;
-    if (!width || !height) return; // a tab in the background has no size
+    if (!state || !state.parsed || this.isHidden(view)) return;
+    const { frameEl, canvasEl } = state;
+    if (repaint || !state.size) this.measureSize(state);
+    if (!state.size) return; // a tab in the background has no size
+    const { width, height } = state.size;
 
     const mode = this.modeOf(state);
-    const viewTop = this.viewTopOf(state, mode);
+    const viewTop = this.viewTopOf(state, mode, repaint);
     const { rowStart } = state.parsed;
     this.measureFrameHeight(state, mode, repaint, height);
     const hasView = viewTop !== null;
@@ -4304,13 +4601,36 @@ class NoteMinimaps {
     frameEl.style.transform = `translateY(${geometry.top}px)`;
     frameEl.style.height = `${geometry.height}px`;
 
-    // The canvas content moves by whole device px, so its bars stay sharp; the frame is off by at most half of one
+    /* The canvas holds the strip's content from paintedOffset - margin to
+       paintedOffset + height + margin. It is painted again only when asked,
+       resized, or scrolled more than the margin away from paintedOffset;
+       otherwise a transform moves it, by whole device px so its bars stay
+       sharp (the frame is off by at most half of one). */
     const ratio = this.pixelRatio(state);
-    const paintOffset = Math.round(geometry.offset * ratio) / ratio;
-    this.placeCursor(state, mode, paintOffset);
-    if (repaint || paintOffset !== state.paintedOffset || this.canvasSizeChanged(state, width, height)) {
-      this.paint(state, width, height, paintOffset);
+    const canvasHeight = height + 2 * MINIMAP_PAINT_MARGIN_PX;
+    const mustPaint = repaint || this.canvasSizeChanged(state, width, canvasHeight);
+    const placement = canvasPlacement(state.paintedOffset, geometry.offset, ratio, mustPaint);
+    if (placement.paintAt !== null) {
+      state.paintedOffset = placement.paintAt;
+      this.paint(state, width, canvasHeight, placement.paintAt - MINIMAP_PAINT_MARGIN_PX);
     }
+    const transform = `translateY(${placement.shift}px)`;
+    if (canvasEl.style.transform !== transform) canvasEl.style.transform = transform;
+    this.placeCursor(state, mode, state.paintedOffset - placement.shift);
+  }
+
+  /* Place the strip over the content and measure both. Only on a repaint
+     (a resize, a new text, the theme, showing the strip), never per scroll
+     frame: a scroll changes no size, and reading one makes the browser lay
+     out the page in the middle of the editor's own work on that thread. */
+  measureSize(state) {
+    const contentEl = state.view.contentEl;
+    const height = contentEl.offsetHeight;
+    state.stripEl.style.top = `${contentEl.offsetTop}px`; // the strip sits where the content starts
+    state.stripEl.style.height = `${height}px`;
+    const width = state.stripEl.clientWidth;
+    // A tab in the background measures 0: measured again on the next draw
+    state.size = width && height ? { top: contentEl.offsetTop, width, height } : null;
   }
 
   /* Move the frame's shown top one glide step toward target (both in the
@@ -4372,7 +4692,7 @@ class NoteMinimaps {
     return state.canvasEl.width !== Math.round(width * ratio) || state.canvasEl.height !== Math.round(height * ratio);
   }
 
-  // Paint the lines that fall on the strip, its content scrolled up by offset px
+  // Paint the strip's content from offset px down, height px tall (offset may be below 0: blank above the first row)
   paint(state, width, height, offset) {
     const { canvasEl } = state;
     const ratio = this.pixelRatio(state);
@@ -4394,7 +4714,6 @@ class NoteMinimaps {
     for (let index = firstLine; index < lines.length && rowStart[index] < bottomRow; index++) {
       paintMinimapLine(context, lines[index], rowStart[index] * MINIMAP_ROW_PX - offset, width, charPx, colors, opacity);
     }
-    state.paintedOffset = offset;
   }
 
   /* The theme's colours in the tab's window, read once per theme change
@@ -4423,6 +4742,10 @@ class NoteMinimaps {
       const applied = typeof state.renderer?.applyScroll === "function" && state.renderer.applyScroll(linePos);
       if (!applied) {
         state.previewEl.scrollTop = (linePos / state.parsed.lines.length) * state.previewEl.scrollHeight;
+      }
+      // The line is known exactly here: light mode estimates from it, not from the line before the jump
+      if (applied) {
+        state.readingSample = { time: state.win.performance.now(), line: linePos, scrollTop: state.previewEl.scrollTop };
       }
     }
   }
@@ -4471,7 +4794,7 @@ class NoteMinimaps {
   dragTo(state, y) {
     const { drag } = state;
     drag.frameTop = y - drag.grab;
-    const line = lineForFrameTop(state.parsed.rowStart, drag.frameTop, drag.height, state.stripEl.clientHeight);
+    const line = lineForFrameTop(state.parsed.rowStart, drag.frameTop, drag.height, state.size?.height ?? 0);
     this.scrollToLine(state, line);
     // A scroll already at the note's end fires no scroll event; the frame still follows the pointer
     this.markChanged(state.view, false);
@@ -4510,7 +4833,7 @@ class NoteMinimaps {
      Hidden above the first heading. Its top is the pointer's height; the
      CSS puts it beside the strip and centres it on that height. */
   showLabel(state, y) {
-    const { labelEl, stripEl, geometry, parsed } = state;
+    const { labelEl, geometry, parsed } = state;
     const line = lineAtRow(parsed.rowStart, (y + geometry.offset) / MINIMAP_ROW_PX);
     const text = headingAbove(parsed.headings, line);
     if (text === null) {
@@ -4518,7 +4841,7 @@ class NoteMinimaps {
       return;
     }
     if (labelEl.textContent !== text) labelEl.textContent = text;
-    labelEl.style.top = `${stripEl.offsetTop + clamp(y, 0, stripEl.clientHeight)}px`;
+    labelEl.style.top = `${state.size.top + clamp(y, 0, state.size.height)}px`;
     labelEl.classList.add(MINIMAP_LABEL_SHOWN_CLASS);
   }
 
@@ -4554,8 +4877,9 @@ class NoteMinimaps {
    draws it only in a tab whose view has PARA_ON_CLASS. The header button
    (view.addAction, like the minimap's, so the two sit side by side) adds or
    removes that class, so turning the numbers on or off needs no re-render.
-   On/off is kept per note path while Obsidian runs (not saved): every note
-   starts off, and a note turned on shows numbers in every tab that has it. */
+   On/off is kept per note path and saved (NoteFlags, 2026-12-02;
+   was kept only while Obsidian ran): a note starts off, and a note turned
+   on shows numbers in every tab that has it, after a restart too. */
 const PARA_ATTR = "data-para"; // read by CSS_PARAGRAPH_NUMBERS
 const PARA_ON_CLASS = "interface-tweaks-para-numbers-on"; // on a note view whose numbers show
 const PARA_ICON = "lucide-list-ordered"; // in Obsidian 1.15.1's icon set (obsidian.asar)
@@ -4583,7 +4907,8 @@ class ParagraphNumbers {
     this.plugin = plugin;
     this.enabled = false; // the settings toggle, set by setEnabled()
     this.buttons = new Map(); // note view -> its header button
-    this.shownPaths = new Set(); // notes whose numbers the button turned on
+    // Notes whose numbers the button turned on, saved; a renamed one keeps them
+    this.shownNotes = new NoteFlags(plugin, "paragraphNumbers", () => this.refresh());
     this.numbering = new WeakMap(); // cache sections array -> Map(first line -> number)
 
     // Registered once; it reads the toggle itself, and apply() re-renders when the toggle changes
@@ -4599,14 +4924,6 @@ class ParagraphNumbers {
     plugin.registerEvent(workspace.on("window-close", onWorkspaceChange));
     // A tab that opens another note shows that note's on/off state
     plugin.registerEvent(workspace.on("file-open", onWorkspaceChange));
-    // A renamed note keeps its numbers on
-    plugin.registerEvent(
-      this.app.vault.on("rename", (file, oldPath) => {
-        if (!this.shownPaths.delete(oldPath)) return;
-        this.shownPaths.add(file.path);
-        this.refresh();
-      })
-    );
   }
 
   /* The settings toggle. On: a button in every note tab. Off: every button
@@ -4714,17 +5031,13 @@ class ParagraphNumbers {
   toggleNote(view) {
     const path = view.file?.path;
     if (!path) return;
-    if (this.shownPaths.has(path)) {
-      this.shownPaths.delete(path);
-    } else {
-      this.shownPaths.add(path);
-    }
+    this.shownNotes.toggle(path);
     for (const otherView of this.buttons.keys()) this.applyClass(otherView);
   }
 
   // Show or hide a tab's numbers by its note's state; the button follows
   applyClass(view) {
-    const shown = !!view.file && this.shownPaths.has(view.file.path);
+    const shown = !!view.file && this.shownNotes.has(view.file.path);
     view.containerEl.classList.toggle(PARA_ON_CLASS, shown);
     this.buttons.get(view)?.classList.toggle(PARA_ACTIVE_CLASS, shown);
   }
