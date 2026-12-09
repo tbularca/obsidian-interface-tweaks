@@ -2570,22 +2570,56 @@ const EDITING_TOOLBAR_TOP_BAR = '.editingToolbarModalBar[data-toolbar-style="top
    Tested live through the Obsidian CLI on 2026-12-09: the container gets
    .is-collapsed and only the heading shows (Reading view). Internal
    fields: each step checks they exist and does nothing when an update
-   renames them. */
+   renames them.
+
+   3.2.1 fix (2026-12-09: "doesn't work"): a note opened in a new
+   tab loads its text after "file-open", and MarkdownView.setViewData
+   then restores the block's fold from the note's saved fold info,
+   setCollapse(false) unless a saved fold starts at line 0 (Obsidian
+   1.15.1 app.js). That undid the fold. So while on, setViewData is
+   wrapped: after a fresh load (its second argument true) the block is
+   folded again. The "file-open" fold stays for views that do not reload
+   their text. */
 class CollapseProperties {
   constructor(plugin) {
     this.plugin = plugin;
     this.fileOpenRef = null; // the workspace "file-open" listener while on
+    this.originalSetViewData = null; // MarkdownView's own setViewData while wrapped
   }
 
   setEnabled(enabled) {
     const workspace = this.plugin.app.workspace;
     if (enabled && !this.fileOpenRef) {
       this.fileOpenRef = workspace.on("file-open", (file) => this.collapseFor(file));
+      this.wrapSetViewData();
       this.collapseFor(workspace.getActiveFile?.());
     } else if (!enabled && this.fileOpenRef) {
       workspace.offref(this.fileOpenRef);
       this.fileOpenRef = null;
+      this.unwrapSetViewData();
     }
+  }
+
+  // Fold the block right after Obsidian restores it on a fresh load.
+  wrapSetViewData() {
+    const proto = MarkdownView.prototype;
+    if (this.originalSetViewData || typeof proto.setViewData !== "function") return;
+    const original = proto.setViewData;
+    this.originalSetViewData = original;
+    proto.setViewData = function (data, clear) {
+      const result = original.call(this, data, clear);
+      const editor = this.metadataEditor;
+      if (clear && typeof editor?.setCollapse === "function" && !editor.collapsed) {
+        editor.setCollapse(true, false);
+      }
+      return result;
+    };
+  }
+
+  unwrapSetViewData() {
+    if (!this.originalSetViewData) return;
+    MarkdownView.prototype.setViewData = this.originalSetViewData;
+    this.originalSetViewData = null;
   }
 
   // Fold the block in every Markdown view showing this file. "file-open"
