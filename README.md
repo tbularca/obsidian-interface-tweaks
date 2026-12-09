@@ -9,7 +9,7 @@ Until 2.10.3 this plugin also held the note minimap and the tweaks built on one 
 | Group | Tweaks |
 |---|---|
 | Text | Wider text, text alignment, compact prose and math spacing, hyphenation (Romanian and English, by folder lists), subtle callouts |
-| Note tools | Faint paragraph numbers outside the text (off in every note, a header button turns them on per note, remembered); the Editing Toolbar kept when the window loses focus |
+| Note tools | Faint paragraph numbers outside the text (off in every note, a header button turns them on per note, remembered); the Editing Toolbar kept when the window loses focus; properties named in a comma-separated list hidden from the Properties block (they stay in the file); every note opens with its Properties block collapsed |
 | Sidebars | Hide the help button and the backlinks, properties and outgoing links tabs |
 | Status bar | Hide the backlinks and properties counts, the sync icon, the Editing Toolbar button and the Git status icon; font size button; zoom button; word count details on hover (words, characters, lines and paragraphs in Reading and Source view, the note's figures and links); Git menu on the Git plugin's branch name |
 | PDF | A marker in the thumbnail sidebar showing the part of each page the main view shows (frame or bar, adjustable strength) |

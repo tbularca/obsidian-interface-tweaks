@@ -1049,6 +1049,29 @@ const CSS_PARAGRAPH_NUMBERS = (settings) => `
 }
 `;
 
+/* Hidden properties (2026-12-09): the properties named in a
+   comma-separated list disappear from the Properties block of every note;
+   they stay in the file, so scripts still read them. Obsidian marks each
+   property row with data-property-key set to the key in lowercase
+   (.metadata-property, Obsidian 1.15.1 app.js), so each key gets one
+   attribute selector, lowercased the same way. */
+
+// A key as the inside of a double-quoted CSS string: a backslash or a quote would end it early
+const cssStringContent = (text) => text.replace(/[\\"]/g, "\\$&");
+
+const CSS_HIDDEN_PROPERTIES = (settings) => {
+  const keys = String(settings.hiddenPropertyKeys || "")
+    .split(",")
+    .map((key) => key.trim().toLowerCase())
+    .filter(Boolean);
+  // An empty list must give no CSS: a rule with no selector would be invalid
+  if (keys.length === 0) return "";
+  const selectors = keys.map(
+    (key) => `.metadata-property[data-property-key="${cssStringContent(key)}"]`
+  );
+  return `${selectors.join(",\n")} { display: none !important; }`;
+};
+
 /* Font size button (2026-11-11): the look of the status bar button and of
    the panel it opens (class FontSizeButton, end of file). Theme variables,
    so it follows light and dark mode. Present only while the toggle is on. */
@@ -1360,6 +1383,38 @@ const GROUPS = [
         ],
         requires: [EDITING_TOOLBAR_PLUGIN],
       },
+      {
+        key: "hiddenProperties",
+        name: "Hide chosen properties",
+        short: "Properties named in a list are not shown in notes.",
+        desc: [
+          "Hides the properties named in the list below from the Properties block at the top of every note.",
+          "They stay in the file, so scripts and searches still read them.",
+        ],
+        css: CSS_HIDDEN_PROPERTIES,
+        texts: [
+          {
+            key: "hiddenPropertyKeys",
+            name: "Hidden properties",
+            short: "Property names to hide.",
+            desc: [
+              "Property names, as written in the frontmatter, separated by commas.",
+              "",
+              "Upper and lower case do not matter.",
+            ],
+            default: "",
+          },
+        ],
+      },
+      {
+        key: "collapseProperties",
+        name: "Collapse properties",
+        short: "Every note opens with its Properties block folded.",
+        desc: [
+          "When a note opens, its Properties block shows only its heading.",
+          "Click the heading to open it, as usual.",
+        ],
+      },
     ],
   },
   {
@@ -1643,6 +1698,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Editing Toolbar kept on window blur: one window listener while on
     this.keepEditingToolbar = new KeepEditingToolbar(this);
     this.keepEditingToolbar.setEnabled(this.settings.keepEditingToolbar);
+    // Properties block collapsed when a note opens: one workspace listener while on
+    this.collapseProperties = new CollapseProperties(this);
+    this.collapseProperties.setEnabled(this.settings.collapseProperties);
     // Viewport marker in PDF thumbnails: finds each PDF's viewer through the zoom button
     this.pdfViewportMarkers = new PdfViewportMarkers(this);
     this.app.workspace.onLayoutReady(() => this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker));
@@ -1703,6 +1761,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.gitMenu) this.gitMenu.setEnabled(this.settings.gitMenu);
     if (this.wordCountDetails) this.wordCountDetails.setEnabled(this.settings.wordCountDetails);
     if (this.keepEditingToolbar) this.keepEditingToolbar.setEnabled(this.settings.keepEditingToolbar);
+    if (this.collapseProperties) this.collapseProperties.setEnabled(this.settings.collapseProperties);
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker);
     if (this.paragraphNumbers) this.paragraphNumbers.setEnabled(this.settings.paragraphNumbers);
 
@@ -1873,6 +1932,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     // A document listener Obsidian does not know about
     if (this.wordCountDetails) this.wordCountDetails.setEnabled(false);
     if (this.keepEditingToolbar) this.keepEditingToolbar.setEnabled(false);
+    if (this.collapseProperties) this.collapseProperties.setEnabled(false);
     // Removes every marker and the PDF listeners, which Obsidian does not know about
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(false);
     // Removes every header button and the class that shows the numbers
@@ -2500,6 +2560,50 @@ function noteTotals(cache, text) {
    focus comes back (theirs runs after). A MutationObserver callback runs as a
    microtask, before the next paint, so the bar never shows hidden (2026-12-01: a next-task restore made it flicker). */
 const EDITING_TOOLBAR_TOP_BAR = '.editingToolbarModalBar[data-toolbar-style="top"]';
+
+/* Collapse properties (2026-12-09): every note opens with its
+   Properties block folded to its heading; a click on the heading opens it
+   for that view, as in plain Obsidian. A Markdown view keeps the block's
+   editor as view.metadataEditor, and its setCollapse(collapsed, save)
+   folds it (Obsidian 1.15.1 app.js); with false as the second argument it
+   skips the animation and the view's onMarkdownFold() call.
+   Tested live through the Obsidian CLI on 2026-12-09: the container gets
+   .is-collapsed and only the heading shows (Reading view). Internal
+   fields: each step checks they exist and does nothing when an update
+   renames them. */
+class CollapseProperties {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.fileOpenRef = null; // the workspace "file-open" listener while on
+  }
+
+  setEnabled(enabled) {
+    const workspace = this.plugin.app.workspace;
+    if (enabled && !this.fileOpenRef) {
+      this.fileOpenRef = workspace.on("file-open", (file) => this.collapseFor(file));
+      this.collapseFor(workspace.getActiveFile?.());
+    } else if (!enabled && this.fileOpenRef) {
+      workspace.offref(this.fileOpenRef);
+      this.fileOpenRef = null;
+    }
+  }
+
+  // Fold the block in every Markdown view showing this file. "file-open"
+  // fires before the view has drawn its properties, so wait one frame.
+  collapseFor(file) {
+    if (!file) return;
+    window.requestAnimationFrame(() => {
+      this.plugin.app.workspace.iterateAllLeaves((leaf) => {
+        const view = leaf.view;
+        if (view?.getViewType?.() !== "markdown" || view.file !== file) return;
+        const editor = view.metadataEditor;
+        if (typeof editor?.setCollapse === "function" && !editor.collapsed) {
+          editor.setCollapse(true, false);
+        }
+      });
+    });
+  }
+}
 
 class KeepEditingToolbar {
   constructor(plugin) {
