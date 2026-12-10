@@ -112,6 +112,17 @@ const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration } = require("@codemirror/view");
 const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
+/* The editor's syntax tree, for the code colors' language lines. Obsidian
+   1.15.1 maps @codemirror/language for plugins (app.js module map). Read in
+   a try: if an update drops it, code lines get no language class (the
+   editor keeps Obsidian's colors) and nothing else breaks. */
+const syntaxTree = (() => {
+  try {
+    return require("@codemirror/language").syntaxTree ?? null;
+  } catch (error) {
+    return null;
+  }
+})();
 
 // ---- shared: code-fence (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
 const CODE_FENCE = /^\s*(```|~~~)/; // inside a code block, # and --- are code, not structure
@@ -1012,6 +1023,133 @@ const CSS_SUBTLE_CALLOUTS = (settings) => `
 }
 `;
 
+/* Code colors (2026-12-10): code blocks in the owner's VS Code palette
+   (his theme "My Theme", local.my-theme-1.3.0: One Dark with the syntax
+   "warmed ~10%"; the file lists One Dark's rules first and the warmed
+   ones after, and each color here is the last rule for its scope), one
+   toggle per language in the "Code colors" tab, both views. Text only:
+   the block's background stays Obsidian's. Inline code is left alone, since
+   the rules select only code blocks: <pre class="language-..."> in Reading
+   view, and in the editor the code lines class CodeColors tags with
+   their language (Obsidian gives those lines none).
+
+   Obsidian colors code through --code-* variables (Obsidian 1.15.1
+   app.css), so most roles are one variable. Where its grouping differs
+   from VS Code, a selector overrides it:
+   - Reading view (Prism): class-name and builtin share --code-function
+     with functions; they get the type teal. The #include line is
+     "token macro property" and would take the variable color; it gets the
+     keyword purple. Prism gives plain C/C++ identifiers no token, so
+     CodeColors wraps them: CODE_VAR_CLASS salmon, CODE_NAMESPACE_CLASS
+     (a name before ::) teal.
+   - Editor (CodeMirror): #include is cm-meta, which Obsidian colors like a
+     comment; int/void are cm-type (purple, like VS Code's storage.type);
+     namespace and struct names are cm-def (teal); nullptr and true are
+     cm-atom (yellow). Function names are plain cm-variable, cm-def or
+     cm-property there, so CodeColors marks such a name followed by "("
+     with CODE_CALL_CLASS, which also sets --code-property for a token
+     span around it (that span's own rule would win over a plain color). */
+/* The palette's roles. Each is a text field under the "Custom colors"
+   toggle, whose default is the theme's color, so Reset gives the theme
+   back. While that toggle is off, or a field holds no valid CSS color, the
+   theme's color is used. */
+const CODE_COLOR_ROLES = [
+  { role: "keyword", key: "codeColorKeyword", name: "Keywords, #include, macros, built-in types", default: "#dfa0e6" },
+  { role: "func", key: "codeColorFunction", name: "Function names and calls", default: "#95c6f2" },
+  { role: "string", key: "codeColorString", name: "Strings and their escapes", default: "#9fb585" },
+  { role: "variable", key: "codeColorVariable", name: "Variables, members, properties", default: "#eca88a" },
+  { role: "parameter", key: "codeColorParameter", name: "Parameters", default: "#dcdad8" },
+  { role: "type", key: "codeColorType", name: "Types, classes, namespaces", default: "#9ccbb6" },
+  { role: "value", key: "codeColorValue", name: "Numbers and constants", default: "#e9be74" },
+  { role: "plain", key: "codeColorPlain", name: "Plain text, operators, brackets, punctuation", default: "#abb2bf" },
+  { role: "comment", key: "codeColorComment", name: "Comments (also italic)", default: "#5c6370" },
+];
+const CODE_CUSTOM_COLORS_KEY = "codeColorsCustom"; // the toggle that turns the fields on
+
+// role -> CSS color: the field's value while custom colors are on and the value is valid, else the theme's
+const codePalette = (settings) =>
+  Object.fromEntries(
+    CODE_COLOR_ROLES.map(({ role, key, default: themeColor }) => {
+      const custom = settings[CODE_CUSTOM_COLORS_KEY] ? String(settings[key] ?? "").trim() : "";
+      return [role, custom && CSS.supports("color", custom) ? custom : themeColor];
+    })
+  );
+/* The languages with a toggle: key (its setting), id (the editor's line
+   class), and the fence names (```cpp) that belong to it, lowercase. The
+   list: the owner's (Python, C/C++, Java, JavaScript, LaTeX, Bash) plus the
+   fences his notes use most (2026-12-10 count: html, php, yaml, json,
+   css, dockerfile, cmake). */
+const CODE_LANGUAGES = [
+  { key: "codeColorsCpp", id: "cpp", name: "C/C++", fences: ["c", "cpp", "c++", "h", "hpp", "cc", "cxx"] },
+  { key: "codeColorsPython", id: "python", name: "Python", fences: ["python", "py"] },
+  { key: "codeColorsJava", id: "java", name: "Java", fences: ["java"] },
+  {
+    key: "codeColorsJs",
+    id: "js",
+    name: "JavaScript/TypeScript",
+    fences: ["javascript", "js", "jsx", "typescript", "ts", "tsx"],
+  },
+  { key: "codeColorsLatex", id: "latex", name: "LaTeX", fences: ["latex", "tex", "bibtex"] },
+  { key: "codeColorsShell", id: "shell", name: "Bash/shell", fences: ["bash", "sh", "shell", "zsh", "console"] },
+  { key: "codeColorsHtml", id: "html", name: "HTML/XML", fences: ["html", "xml", "svg"] },
+  { key: "codeColorsCss", id: "css", name: "CSS", fences: ["css", "scss"] },
+  { key: "codeColorsPhp", id: "php", name: "PHP", fences: ["php"] },
+  { key: "codeColorsSql", id: "sql", name: "SQL", fences: ["sql"] },
+  {
+    key: "codeColorsData",
+    id: "data",
+    name: "JSON/YAML/config",
+    fences: ["json", "jsonc", "yaml", "yml", "toml", "ini"],
+  },
+  { key: "codeColorsBuild", id: "build", name: "Docker/CMake/nginx", fences: ["dockerfile", "docker", "cmake", "nginx"] },
+];
+const CODE_LINE_CLASS_PREFIX = "interface-tweaks-code-"; // + a language id, on each code line in the editor
+const CODE_VAR_CLASS = "interface-tweaks-code-var"; // Reading view: a plain C/C++ name
+const CODE_NAMESPACE_CLASS = "interface-tweaks-code-namespace"; // Reading view: a plain name before ::
+const CODE_CALL_CLASS = "interface-tweaks-code-call"; // editor: a name followed by (, any language
+const CODE_WRAPPED_LANGUAGE = "cpp"; // Reading view: the language id whose plain names get wrapped
+
+// The rules of one language: its code blocks in Reading view and its tagged lines in the editor
+const CSS_CODE_COLORS = (language, settings) => {
+  const colors = codePalette(settings);
+  const reading = language.fences.map((fence) => `.markdown-rendered pre.language-${CSS.escape(fence)}`);
+  const editor = [`.markdown-source-view.mod-cm6 .HyperMD-codeblock.${CODE_LINE_CLASS_PREFIX}${language.id}`];
+  const inReading = (inner) => reading.map((block) => `${block} ${inner}`);
+  const inEditor = (inner) => editor.map((line) => `${line} ${inner}`);
+  const rule = (selectors, declarations) => `${selectors.join(",\n")} {\n  ${declarations.join("\n  ")}\n}\n`;
+  return [
+    rule(
+      [...reading, ...editor],
+      [
+        `--code-normal: ${colors.plain};`,
+        `--code-comment: ${colors.comment};`,
+        `--code-function: ${colors.func};`,
+        `--code-keyword: ${colors.keyword};`,
+        `--code-operator: ${colors.plain};`,
+        `--code-property: ${colors.variable};`,
+        `--code-punctuation: ${colors.plain};`,
+        `--code-string: ${colors.string};`,
+        `--code-value: ${colors.value};`,
+      ]
+    ),
+    rule(
+      [
+        ...inReading(".token.class-name"),
+        ...inReading(".token.builtin"),
+        ...inReading(`.${CODE_NAMESPACE_CLASS}`),
+        ...inEditor(".cm-def"),
+      ],
+      [`color: ${colors.type};`]
+    ),
+    rule([...inReading(".token.macro"), ...inEditor(".cm-meta"), ...inEditor(".cm-type")], [`color: ${colors.keyword};`]),
+    rule(inReading(".token.parameter"), [`color: ${colors.parameter};`]),
+    rule([...inReading(".token.constant"), ...inEditor(".cm-atom")], [`color: ${colors.value};`]),
+    rule(inReading(`.${CODE_VAR_CLASS}`), [`color: ${colors.variable};`]),
+    rule(inEditor(`.${CODE_CALL_CLASS}`), [`--code-property: ${colors.func};`, `color: ${colors.func};`]),
+    rule([...inReading(".token.comment"), ...inEditor(".cm-comment")], ["font-style: italic;"]),
+  ].join("");
+};
+
 /* Paragraph numbers (2026-12-01): the number class ParagraphNumbers writes
    into data-para of each paragraph, drawn by ::before only in a note whose
    view has PARA_ON_CLASS. In Reading view the attribute sits on the <p>, in
@@ -1348,6 +1486,36 @@ const GROUPS = [
           { key: "calloutBg", name: "Background strength", unit: "%", min: 0, max: 20, step: 1, default: 6 },
         ],
       },
+    ],
+  },
+  {
+    name: "Code colors",
+    items: [
+      {
+        key: CODE_CUSTOM_COLORS_KEY,
+        name: "Custom colors",
+        desc: [
+          "Your own color for each role of the palette, used by every language turned on below.",
+          "Each field takes any CSS color (#dfa0e6, rgb(...), a name); its reset button gives back the theme's color. Off, or with an empty or invalid field, the theme's color is used.",
+        ],
+        default: false,
+        texts: CODE_COLOR_ROLES.map(({ key, name, default: themeColor }) => ({
+          key,
+          name,
+          desc: `Theme color: ${themeColor}`,
+          default: themeColor,
+        })),
+      },
+      ...CODE_LANGUAGES.map((language) => ({
+        key: language.key,
+        name: language.name,
+        desc: [
+          `Code blocks marked ${language.fences.join(", ")} in VS Code's One Dark palette, warmed: purple keywords, blue functions, green strings, salmon variables, teal types, yellow numbers, gray operators, dim italic comments.`,
+          "Text colors only; the block background and inline code stay as they are.",
+        ],
+        css: (settings) => CSS_CODE_COLORS(language, settings),
+        default: false,
+      })),
     ],
   },
   {
@@ -1706,6 +1874,8 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.app.workspace.onLayoutReady(() => this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker));
     // Paragraph numbers: a post-processor numbers the paragraphs, a header button per note tab shows them
     this.paragraphNumbers = new ParagraphNumbers(this);
+    // Code colors: language classes on editor lines, C/C++ names wrapped in Reading view
+    this.codeColors = new CodeColors(this);
     this.app.workspace.onLayoutReady(() => this.paragraphNumbers.setEnabled(this.settings.paragraphNumbers));
     /* Last, after every setup above: enabled while Obsidian runs, the layout
        is already ready and onLayoutReady calls back at once, so apply()
@@ -1764,6 +1934,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.collapseProperties) this.collapseProperties.setEnabled(this.settings.collapseProperties);
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker);
     if (this.paragraphNumbers) this.paragraphNumbers.setEnabled(this.settings.paragraphNumbers);
+    if (this.codeColors) this.codeColors.setLanguages(this.settings);
 
     const signature = this.hyphSignature();
     if (signature !== this.lastHyphSignature) {
@@ -1785,6 +1956,7 @@ module.exports = class InterfaceTweaks extends Plugin {
       settings.englishFolders,
       settings.otherNotesLanguage,
       settings.paragraphNumbers,
+      settings.codeColorsCpp, // the C/C++ names wrapped by CodeColors
     ]);
   }
 
@@ -3297,5 +3469,212 @@ class ParagraphNumbers {
     }
     this.numbering.set(sections, numbers);
     return numbers;
+  }
+}
+
+/* ---- Code colors: the editor's language lines and the C/C++ names ----
+   The colors themselves are CSS (CSS_CODE_COLORS); this class gives that
+   CSS the classes it selects.
+
+   Editor: Obsidian puts the language only on a block's fence line (Obsidian
+   1.15.1: every code line is .HyperMD-codeblock, nothing more), so a
+   CodeMirror view plugin adds CODE_LINE_CLASS_PREFIX + id to each line of a
+   block whose language toggle is on. It walks the syntax tree over the
+   visible lines only: each code line is a node whose name starts with
+   HyperMD-codeblock, and the fence line's name also holds
+   HyperMD-codeblock-begin. When a block starts above the visible lines,
+   its language comes from the nearest fence above the first line seen,
+   which for a line inside a block is always its opening fence. A name
+   token (CODE_NAME_TOKEN) followed by "(" is also marked as a call
+   (CODE_CALL_CLASS): the editor's modes give function names no class of
+   their own. Code blocks inside a blockquote get no code nodes from
+   Obsidian, so they stay as Obsidian colors them.
+
+   Reading view: Prism leaves C/C++ names that are not keywords, functions
+   or class names as plain text, so a post-processor wraps each one in a
+   span: CODE_NAMESPACE_CLASS before "::", CODE_VAR_CLASS otherwise.
+   Obsidian highlights code in its own post-processor, after a promise
+   (1.15.1 app.js: Prism.highlightElement, then the class is-loaded), so
+   this one runs first and waits for is-loaded. A block Obsidian recycles
+   between renders keeps its spans, so a marked block is never wrapped
+   twice. Turning C/C++ on re-renders the notes (hyphSignature); turning it
+   off leaves the spans, which have no color without the CSS. */
+const CODE_REFRESH = StateEffect.define(); // sent to every editor when the set of languages changes
+const CODE_FENCE_LANGUAGE = /^\s*(?:```|~~~)\s*([^\s`{]+)/; // the language word of a fence line
+const CODE_HIGHLIGHTED_CLASS = "is-loaded"; // Obsidian sets it on <code> after Prism ran
+const CODE_WRAPPED_ATTR = "data-interface-tweaks-wrapped"; // on a <code> whose names are wrapped
+const CODE_NAME = /[A-Za-z_][A-Za-z0-9_]*/g; // a C/C++ identifier
+const CODE_SCOPE = "::";
+const CODE_CALL_MARK = Decoration.mark({ class: CODE_CALL_CLASS });
+// Token names of a name that is a function when "(" follows: a use, a definition (def), a member
+const CODE_NAME_TOKEN = /(?:^|_)(?:variable|def|property)(?:$|[_-])/; // the name sits first or last
+
+class CodeColors {
+  constructor(plugin) {
+    this.app = plugin.app;
+    this.languageOfFence = new Map(); // fence name -> language id, only for languages turned on
+
+    plugin.registerEditorExtension(this.editorExtension());
+    plugin.registerMarkdownPostProcessor((el) => this.wrapNames(el));
+  }
+
+  /* The language toggles, read by apply() on every setting change: the
+     editors are tagged again only when the set of languages changed */
+  setLanguages(settings) {
+    const languageOfFence = new Map();
+    for (const language of CODE_LANGUAGES) {
+      if (!settings[language.key]) continue;
+      for (const fence of language.fences) languageOfFence.set(fence, language.id);
+    }
+    const changed = [...languageOfFence.keys()].join() !== [...this.languageOfFence.keys()].join();
+    this.languageOfFence = languageOfFence;
+    if (changed) this.refreshEditors();
+  }
+
+  refreshEditors() {
+    for (const leaf of this.app.workspace.getLeavesOfType(MARKDOWN_VIEW_TYPE)) {
+      const cm = leaf.view instanceof MarkdownView ? leaf.view.editor?.cm : null;
+      if (isUsableEditor(cm)) cm.dispatch({ effects: CODE_REFRESH.of(null) });
+    }
+  }
+
+  /* The CodeMirror view plugin of every editor. Its decorations cover the
+     visible lines, so they are rebuilt when those lines, the text, the
+     parsed tree (the parser catches up in steps) or the languages change. */
+  editorExtension() {
+    const colors = this;
+    class CodeLanguageLines {
+      constructor(view) {
+        this.decorations = colors.decorations(view);
+      }
+
+      update(update) {
+        const refresh = update.transactions.some((transaction) =>
+          transaction.effects.some((effect) => effect.is(CODE_REFRESH))
+        );
+        const treeChanged = syntaxTree && syntaxTree(update.startState) !== syntaxTree(update.state);
+        if (refresh || update.docChanged || update.viewportChanged || treeChanged) {
+          this.decorations = colors.decorations(update.view);
+        }
+      }
+    }
+    return ViewPlugin.fromClass(CodeLanguageLines, { decorations: (plugin) => plugin.decorations });
+  }
+
+  // Line classes, and call marks in C/C++, for the visible code lines
+  decorations(view) {
+    if (this.languageOfFence.size === 0 || !syntaxTree) return Decoration.none;
+    const builder = new RangeSetBuilder();
+    const doc = view.state.doc;
+    const tree = syntaxTree(view.state);
+    for (const { from, to } of view.visibleRanges) {
+      // undefined: not known yet in this range; null: outside a block, or a language that is off
+      let languageId = undefined;
+      tree.iterate({
+        from,
+        to,
+        enter: (node) => {
+          const name = node.name;
+          if (name.startsWith("HyperMD-codeblock")) {
+            const line = doc.lineAt(node.from);
+            if (name.includes("HyperMD-codeblock-begin")) {
+              languageId = this.languageOf(line.text);
+            } else if (languageId === undefined) {
+              languageId = this.languageAbove(doc, line.number);
+            }
+            if (languageId) {
+              builder.add(line.from, line.from, Decoration.line({ class: CODE_LINE_CLASS_PREFIX + languageId }));
+            }
+            if (name.includes("HyperMD-codeblock-end")) languageId = null;
+          } else if (
+            languageId &&
+            name.includes("hmd-codeblock") &&
+            CODE_NAME_TOKEN.test(name) &&
+            this.isCall(doc, node.to)
+          ) {
+            builder.add(node.from, node.to, CODE_CALL_MARK);
+          }
+        },
+      });
+    }
+    return builder.finish();
+  }
+
+  // Language id of a fence line, or null when it names none that is on
+  languageOf(fenceLine) {
+    const match = CODE_FENCE_LANGUAGE.exec(fenceLine);
+    return match ? this.languageOfFence.get(match[1].toLowerCase()) ?? null : null;
+  }
+
+  // Language id of the block a line sits in, from the nearest fence above it
+  languageAbove(doc, lineNumber) {
+    for (let number = lineNumber - 1; number >= 1; --number) {
+      const text = doc.line(number).text;
+      if (CODE_FENCE.test(text)) return this.languageOf(text);
+    }
+    return null;
+  }
+
+  // Whether the text after pos, on its line, opens a call: only spaces, then (
+  isCall(doc, pos) {
+    const line = doc.lineAt(pos);
+    return /^\s*\(/.test(line.text.slice(pos - line.from));
+  }
+
+  // Reading view: wrap the plain names of every C/C++ block in el, once Prism has run
+  wrapNames(el) {
+    const wrapped = CODE_LANGUAGES.find((language) => language.id === CODE_WRAPPED_LANGUAGE);
+    const fences = wrapped.fences.filter((fence) => this.languageOfFence.has(fence));
+    if (fences.length === 0) return;
+    const selector = fences.map((fence) => `code.language-${CSS.escape(fence)}`).join(", ");
+    for (const code of el.querySelectorAll(selector)) {
+      if (code.classList.contains(CODE_HIGHLIGHTED_CLASS)) {
+        this.wrapCode(code);
+      } else {
+        this.whenHighlighted(code, () => this.wrapCode(code));
+      }
+    }
+  }
+
+  // Run done once Obsidian marks the block highlighted
+  whenHighlighted(code, done) {
+    const observer = new MutationObserver(() => {
+      if (!code.classList.contains(CODE_HIGHLIGHTED_CLASS)) return;
+      observer.disconnect();
+      done();
+    });
+    observer.observe(code, { attributes: true, attributeFilter: ["class"] });
+  }
+
+  // Only the text directly under <code> is unhighlighted: tokens, strings and comments sit in spans
+  wrapCode(code) {
+    if (code.hasAttribute(CODE_WRAPPED_ATTR)) return;
+    code.setAttribute(CODE_WRAPPED_ATTR, "");
+    for (const node of [...code.childNodes]) {
+      if (node.nodeType === Node.TEXT_NODE) this.wrapText(node);
+    }
+  }
+
+  // Replace a text node by its text with every name in a span
+  wrapText(textNode) {
+    const text = textNode.data;
+    const matches = [...text.matchAll(CODE_NAME)];
+    if (matches.length === 0) return;
+    const fragment = document.createDocumentFragment();
+    let last = 0;
+    for (const match of matches) {
+      const start = match.index;
+      const end = start + match[0].length;
+      fragment.append(text.slice(last, start));
+      // The :: may start this text or the next node (Prism's double-colon token)
+      const after = end < text.length ? text.slice(end) : textNode.nextSibling?.textContent ?? "";
+      const span = document.createElement("span");
+      span.className = after.startsWith(CODE_SCOPE) ? CODE_NAMESPACE_CLASS : CODE_VAR_CLASS;
+      span.textContent = match[0];
+      fragment.append(span);
+      last = end;
+    }
+    fragment.append(text.slice(last));
+    textNode.replaceWith(fragment);
   }
 }
