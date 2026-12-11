@@ -108,7 +108,7 @@
    the end of "description", and starts its message with it (2026-12-02): the minor number when the commit adds or changes a feature
    (3.0.0 -> 3.1.0), only the patch number when it holds fixes alone
    (3.1.0 -> 3.1.1). */
-const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField, loadPrism } = require("obsidian");
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration } = require("@codemirror/view");
 const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
@@ -1144,7 +1144,11 @@ const CSS_CODE_COLORS = (language, settings) => {
     rule([...inReading(".token.macro"), ...inEditor(".cm-meta"), ...inEditor(".cm-type")], [`color: ${colors.keyword};`]),
     rule(inReading(".token.parameter"), [`color: ${colors.parameter};`]),
     rule([...inReading(".token.constant"), ...inEditor(".cm-atom")], [`color: ${colors.value};`]),
-    rule(inReading(`.${CODE_VAR_CLASS}`), [`color: ${colors.variable};`]),
+    // In the editor only CMake names carry CODE_VAR_CLASS; a token span inside the mark reads the variables
+    rule(
+      [...inReading(`.${CODE_VAR_CLASS}`), ...inEditor(`.${CODE_VAR_CLASS}`)],
+      [`--code-normal: ${colors.variable};`, `--code-property: ${colors.variable};`, `color: ${colors.variable};`]
+    ),
     rule(inEditor(`.${CODE_CALL_CLASS}`), [`--code-property: ${colors.func};`, `color: ${colors.func};`]),
     rule([...inReading(".token.comment"), ...inEditor(".cm-comment")], ["font-style: italic;"]),
   ].join("");
@@ -3490,6 +3494,14 @@ class ParagraphNumbers {
    their own. Code blocks inside a blockquote get no code nodes from
    Obsidian, so they stay as Obsidian colors them.
 
+   CMake in the editor (2026-12-11): the editor's CMake mode tags only
+   ${...}, numbers, strings and comments, so names such as
+   CMAKE_CXX_STANDARD or VERSION stayed plain, while Reading view (Prism)
+   colors them as variable and property. The editor now marks, outside
+   comments and strings, every match of those two Prism patterns with
+   CODE_VAR_CLASS, so both views agree. The patterns are read once from
+   Prism's own cmake grammar (loadPrism), never copied here.
+
    Reading view: Prism leaves C/C++ names that are not keywords, functions
    or class names as plain text, so a post-processor wraps each one in a
    span: CODE_NAMESPACE_CLASS before "::", CODE_VAR_CLASS otherwise.
@@ -3508,13 +3520,19 @@ const CODE_SCOPE = "::";
 const CODE_CALL_MARK = Decoration.mark({ class: CODE_CALL_CLASS });
 // Token names of a name that is a function when "(" follows: a use, a definition (def), a member
 const CODE_NAME_TOKEN = /(?:^|_)(?:variable|def|property)(?:$|[_-])/; // the name sits first or last
+const CODE_VAR_MARK = Decoration.mark({ class: CODE_VAR_CLASS }); // editor: a CMake variable or property
+const CODE_CMAKE_FENCE = "cmake"; // the only fence whose bare names get CODE_VAR_MARK
+const CODE_CMAKE_NAME_TOKENS = ["variable", "property"]; // Prism cmake tokens drawn in the variable color
+const CODE_TEXT_TOKEN = /comment|string/; // token names whose words are text, never names
 
 class CodeColors {
   constructor(plugin) {
     this.app = plugin.app;
     this.languageOfFence = new Map(); // fence name -> language id, only for languages turned on
+    this.cmakeNames = []; // Prism's cmake name patterns (global), empty until Prism has loaded
 
     plugin.registerEditorExtension(this.editorExtension());
+    this.loadCmakeNames();
     plugin.registerMarkdownPostProcessor((el) => this.wrapNames(el));
   }
 
@@ -3561,15 +3579,19 @@ class CodeColors {
     return ViewPlugin.fromClass(CodeLanguageLines, { decorations: (plugin) => plugin.decorations });
   }
 
-  // Line classes, and call marks in C/C++, for the visible code lines
+  /* Line classes, call marks, and CMake name marks for the visible code
+     lines. The CMake marks are found per line and the call marks per
+     token, so they arrive out of order: they are collected in a list and
+     Decoration.set sorts them (a RangeSetBuilder needs sorted input). */
   decorations(view) {
     if (this.languageOfFence.size === 0 || !syntaxTree) return Decoration.none;
-    const builder = new RangeSetBuilder();
+    const ranges = [];
     const doc = view.state.doc;
     const tree = syntaxTree(view.state);
     for (const { from, to } of view.visibleRanges) {
       // undefined: not known yet in this range; null: outside a block, or a language that is off
       let languageId = undefined;
+      let fence = null; // the block's fence word (cmake, cpp, ...), lowercase
       tree.iterate({
         from,
         to,
@@ -3577,13 +3599,17 @@ class CodeColors {
           const name = node.name;
           if (name.startsWith("HyperMD-codeblock")) {
             const line = doc.lineAt(node.from);
-            if (name.includes("HyperMD-codeblock-begin")) {
-              languageId = this.languageOf(line.text);
+            const isFenceLine = name.includes("HyperMD-codeblock-begin");
+            if (isFenceLine) {
+              fence = this.fenceOf(line.text);
+              languageId = this.languageOfFence.get(fence) ?? null;
             } else if (languageId === undefined) {
-              languageId = this.languageAbove(doc, line.number);
+              fence = this.fenceAbove(doc, line.number);
+              languageId = this.languageOfFence.get(fence) ?? null;
             }
             if (languageId) {
-              builder.add(line.from, line.from, Decoration.line({ class: CODE_LINE_CLASS_PREFIX + languageId }));
+              ranges.push(Decoration.line({ class: CODE_LINE_CLASS_PREFIX + languageId }).range(line.from));
+              if (fence === CODE_CMAKE_FENCE && !isFenceLine) this.markCmakeNames(tree, line, ranges);
             }
             if (name.includes("HyperMD-codeblock-end")) languageId = null;
           } else if (
@@ -3592,27 +3618,54 @@ class CodeColors {
             CODE_NAME_TOKEN.test(name) &&
             this.isCall(doc, node.to)
           ) {
-            builder.add(node.from, node.to, CODE_CALL_MARK);
+            ranges.push(CODE_CALL_MARK.range(node.from, node.to));
           }
         },
       });
     }
-    return builder.finish();
+    return Decoration.set(ranges, true);
   }
 
-  // Language id of a fence line, or null when it names none that is on
-  languageOf(fenceLine) {
+  // The fence word of a fence line, lowercase, or null when it has none
+  fenceOf(fenceLine) {
     const match = CODE_FENCE_LANGUAGE.exec(fenceLine);
-    return match ? this.languageOfFence.get(match[1].toLowerCase()) ?? null : null;
+    return match ? match[1].toLowerCase() : null;
   }
 
-  // Language id of the block a line sits in, from the nearest fence above it
-  languageAbove(doc, lineNumber) {
+  // Fence word of the block a line sits in, from the nearest fence above it
+  fenceAbove(doc, lineNumber) {
     for (let number = lineNumber - 1; number >= 1; --number) {
       const text = doc.line(number).text;
-      if (CODE_FENCE.test(text)) return this.languageOf(text);
+      if (CODE_FENCE.test(text)) return this.fenceOf(text);
     }
     return null;
+  }
+
+  /* Prism's cmake variable and property patterns, read once. Obsidian
+     loads Prism lazily (loadPrism), so the editors are redrawn when they
+     arrive; until then CMake names keep the editor's plain color. A
+     grammar token is a RegExp or an object with a pattern. */
+  loadCmakeNames() {
+    loadPrism().then((prism) => {
+      const grammar = prism?.languages?.cmake;
+      if (!grammar) return;
+      this.cmakeNames = CODE_CMAKE_NAME_TOKENS.map((token) => grammar[token])
+        .map((token) => (token instanceof RegExp ? token : token?.pattern))
+        .filter((pattern) => pattern instanceof RegExp)
+        .map((pattern) => new RegExp(pattern.source, pattern.flags.replace("g", "") + "g"));
+      this.refreshEditors();
+    });
+  }
+
+  // CMake: mark each name Prism calls a variable or property, unless it sits in a comment or string
+  markCmakeNames(tree, line, ranges) {
+    for (const pattern of this.cmakeNames) {
+      for (const match of line.text.matchAll(pattern)) {
+        const start = line.from + match.index;
+        if (CODE_TEXT_TOKEN.test(tree.resolveInner(start, 1).name)) continue;
+        ranges.push(CODE_VAR_MARK.range(start, start + match[0].length));
+      }
+    }
   }
 
   // Whether the text after pos, on its line, opens a call: only spaces, then (
