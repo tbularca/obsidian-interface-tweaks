@@ -1029,9 +1029,11 @@ const CSS_SUBTLE_CALLOUTS = (settings) => `
    ones after, and each color here is the last rule for its scope), one
    toggle per language in the "Code colors" tab, both views. Text only:
    the block's background stays Obsidian's. Inline code is left alone, since
-   the rules select only code blocks: <pre class="language-..."> in Reading
-   view, and in the editor the code lines class CodeColors tags with
-   their language (Obsidian gives those lines none).
+   the rules select only code blocks: a <pre> holding <code
+   class="language-..."> in Reading view (2026-12-17: inside a blockquote
+   Obsidian 1.15.1 puts the language class on <code> only, not on <pre>,
+   so the rule tests the child), and in the editor the code lines class
+   CodeColors tags with their language (Obsidian gives those lines none).
 
    Obsidian colors code through --code-* variables (Obsidian 1.15.1
    app.css), so most roles are one variable. Where its grouping differs
@@ -1112,7 +1114,10 @@ const CODE_WRAPPED_LANGUAGE = "cpp"; // Reading view: the language id whose plai
 // The rules of one language: its code blocks in Reading view and its tagged lines in the editor
 const CSS_CODE_COLORS = (language, settings) => {
   const colors = codePalette(settings);
-  const reading = language.fences.map((fence) => `.markdown-rendered pre.language-${CSS.escape(fence)}`);
+  // Through the <code> child: a block inside a blockquote has no language class on <pre>
+  const reading = language.fences.map(
+    (fence) => `.markdown-rendered pre:has(> code.language-${CSS.escape(fence)})`
+  );
   const editor = [`.markdown-source-view.mod-cm6 .HyperMD-codeblock.${CODE_LINE_CLASS_PREFIX}${language.id}`];
   const inReading = (inner) => reading.map((block) => `${block} ${inner}`);
   const inEditor = (inner) => editor.map((line) => `${line} ${inner}`);
