@@ -1024,7 +1024,7 @@ const CSS_SUBTLE_CALLOUTS = (settings) => `
 `;
 
 /* Code colors (2026-12-10): code blocks in the owner's VS Code palette
-   (his theme "My Theme", local.my-theme-1.3.0: One Dark with the syntax
+   (his theme "My Theme Dark", local.my-theme-1.5.3: One Dark with the syntax
    "warmed ~10%"; the file lists One Dark's rules first and the warmed
    ones after, and each color here is the last rule for its scope), one
    toggle per language in the "Code colors" tab, both views. Text only:
