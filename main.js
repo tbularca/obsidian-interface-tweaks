@@ -108,7 +108,7 @@
    the end of "description", and starts its message with it (2026-12-02): the minor number when the commit adds or changes a feature
    (3.0.0 -> 3.1.0), only the patch number when it holds fixes alone
    (3.1.0 -> 3.1.1). */
-const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField, loadPrism } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField, loadPrism, Platform } = require("obsidian");
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration } = require("@codemirror/view");
 const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
@@ -1012,14 +1012,80 @@ body .workspace-leaf .markdown-source-view.mod-cm6 .cm-scroller {
 }
 `;
 
-/* Subtle callouts (both views): worked examples and (!) remarks in a pale
-   gray instead of Obsidian's purple and cyan. The slider is in percent and
-   the CSS alpha goes from 0 to 1, hence the division by 100. */
+/* Subtle callouts (both views): every callout in paler colours (2026-12-22; until then only the two gray types below), and worked
+   examples and (!) remarks in gray instead of Obsidian's purple and cyan.
+
+   Obsidian 1.15.1 app.css colours a callout from --callout-color, a CSS
+   colour per type: background color-mix(... 10%, transparent), title and
+   icon the full colour, no border (--callout-border-width: 0px). Here the
+   background takes calloutBg % of the colour and the title and icon
+   calloutTitle % of it, the rest Obsidian's muted text colour. The gray
+   used to be written as "150, 155, 162", an RGB triplet: not a valid colour
+   for color-mix, so the title only looked gray by falling back to the text
+   colour. The padding is made even on both sides (below). .export/md2pdf.py
+   (CALLOUT, CALLOUT_*_PCT) prints the same
+   colours with the same default percentages: change both together. */
 const CSS_SUBTLE_CALLOUTS = (settings) => `
 .callout[data-callout="example"],
 .callout[data-callout="important"] {
-  --callout-color: 150, 155, 162;
-  background-color: rgba(150, 155, 162, ${settings.calloutBg / 100});
+  --callout-color: rgb(150, 155, 162);
+}
+
+.callout {
+  background-color: color-mix(in oklch, var(--callout-color) ${settings.calloutBg}%, transparent);
+  /* app.css: 12px top, right and bottom, 24px left; the text sat closer
+     to the right edge than to the left one (2026-12-22) */
+  --callout-padding: var(--size-4-3) var(--size-4-6);
+}
+
+.callout-title,
+.callout-icon .svg-icon {
+  color: color-mix(in oklch, var(--callout-color) ${settings.calloutTitle}%, var(--text-muted));
+}
+`;
+
+/* Status bar on Android (2026-12-22): Obsidian 1.15.1 builds the
+   status bar on every platform (app.js creates the .status-bar element
+   unconditionally) and hides it on mobile only with app.css
+   .is-mobile .status-bar { display: none }. Showing it brings back the
+   plugins' status bar buttons (font size, zoom). There is no body class for
+   Android, only Platform.isAndroidApp, so the CSS is empty everywhere else.
+   The bar is position: fixed at bottom 0, where the phone's bottom
+   navigation bar sits (app.css: .mobile-navbar, height --navbar-height, at
+   bottom 0 above the safe area), so it is lifted above it; tablets hide that
+   navigation bar (body.is-tablet .mobile-navbar), so there it is lifted only
+   above the safe area. Untested on a device: the offset may need tuning. */
+const CSS_ANDROID_STATUS_BAR = () => !Platform.isAndroidApp ? "" : `
+.is-mobile .status-bar {
+  display: flex;
+  bottom: calc(var(--navbar-height) + var(--safe-area-inset-bottom));
+}
+
+body.is-tablet .status-bar {
+  bottom: var(--safe-area-inset-bottom);
+}
+`;
+
+/* Callouts without scrollbars (2026-12-22): a callout grows as tall
+   as its content and never shows a scrollbar. Obsidian 1.15.1 app.css sets
+   .callout-content { overflow-x: auto } and .callout { overflow: hidden }.
+   By the CSS overflow rules, auto on one axis turns the other axis from
+   visible into auto, so a few pixels of vertical overflow (MathJax glyphs,
+   a nested block's margin) gave the content a tiny scrollbar that caught
+   touchscreen scrolling. The same app.css gives math blocks in the editor
+   overflow-x: auto, hence the mjx-container line. Here everything is
+   visible; on .callout the y axis is clip, which (unlike hidden) does not
+   turn the x axis into auto, so a formula wider than the callout runs past
+   its border instead of being cut or scrolled. */
+const CSS_CALLOUT_NO_SCROLL = () => `
+.callout {
+  overflow-x: visible;
+  overflow-y: clip;
+}
+
+.callout-content,
+.callout-content .math-block > mjx-container {
+  overflow: visible;
 }
 `;
 
@@ -1488,12 +1554,23 @@ const GROUPS = [
         key: "subtleCallouts",
         name: "Subtle callouts",
         desc: [
-          "Callouts of type example and important in pale gray instead of purple and cyan.",
+          "Every callout in paler colours; example and important ones in gray instead of purple and cyan.",
+          "",
+          "The PDF export (md2pdf) prints the same colours.",
         ],
         css: CSS_SUBTLE_CALLOUTS,
         sliders: [
           { key: "calloutBg", name: "Background strength", unit: "%", min: 0, max: 20, step: 1, default: 6 },
+          { key: "calloutTitle", name: "Title colour strength", unit: "%", min: 0, max: 100, step: 5, default: 60 },
         ],
+      },
+      {
+        key: "calloutNoScroll",
+        name: "Callouts without scrollbars",
+        desc: [
+          "Callouts grow as tall as their content and never show a scrollbar; a formula wider than the callout runs past its border.",
+        ],
+        css: CSS_CALLOUT_NO_SCROLL,
       },
     ],
   },
@@ -1690,6 +1767,18 @@ const GROUPS = [
         requires: [GIT_PLUGIN],
         css: hide(".obsidian-git-statusbar-icon"),
         default: false, // shown unless turned on (2026-12-01)
+      },
+      {
+        key: "androidStatusBar",
+        name: "Status bar on Android",
+        short: "Shows the status bar on Android, above the bottom navigation bar.",
+        desc: [
+          "Obsidian hides the status bar on phones and tablets; this shows it on Android,",
+          "with the font size and zoom buttons, above the bottom navigation bar.",
+          "",
+          "Does nothing on desktop and iOS.",
+        ],
+        css: CSS_ANDROID_STATUS_BAR,
       },
       {
         key: "fontSizeButton",
