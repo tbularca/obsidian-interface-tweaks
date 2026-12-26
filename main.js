@@ -1471,10 +1471,12 @@ const GROUPS = [
         key: "textAlign",
         type: "dropdown",
         name: "Text alignment",
-        short: "Ragged right or justified paragraphs and list items.",
+        short: "Ragged right or justified paragraphs and list items, in Reading view.",
         desc: [
           "Aligns paragraphs and list items: ragged right or justified.",
           "",
+          "Works in Reading view only; the editor (Live Preview, Source mode) stays as it is.",
+          "To open notes in Reading view, set Settings > Editor > Default view for new tabs.",
           "With Justified, the blocks beside a side figure stay ragged right.",
         ],
         options: { ragged: "Ragged right", justified: "Justified" },
@@ -1510,9 +1512,11 @@ const GROUPS = [
       {
         key: "hyphenation",
         name: "Hyphenation",
-        short: "Long words split at line ends, in Romanian or English by folder.",
+        short: "Long words split at line ends in Reading view, in English or Romanian by folder.",
         desc: [
           "Splits long words at line ends with TeX patterns, with either alignment.",
+          "Works in Reading view only; the editor (Live Preview, Source mode) stays as it is.",
+          "To open notes in Reading view, set Settings > Editor > Default view for new tabs.",
           "",
           "Language:",
           "Notes in a Romanian folder get the Romanian patterns, notes in an English folder the English ones.",
@@ -1522,13 +1526,14 @@ const GROUPS = [
         sliders: [
           { key: "hyphMinWord", name: "Shortest word to hyphenate", unit: "letters", min: 4, max: 12, step: 1, default: 6 },
         ],
-        // 2026-12-01: a list per language plus a choice for the rest; "ro" keeps the old behaviour
+        // 2026-12-01: a list per language plus a choice for the rest. Since 2026-12-26 the lists
+        // start empty and the rest is English: the plugin is published, and other vaults have other folders
         dropdowns: [
           {
             key: "otherNotesLanguage",
             name: "Language of other notes (outside both lists)",
             options: { ro: "Romanian", en: "English", none: "No hyphenation" },
-            default: "ro",
+            default: "en",
           },
         ],
         texts: [
@@ -1541,7 +1546,7 @@ const GROUPS = [
               "",
               "Comma-separated.",
             ],
-            default: "Y1H1_analiza, Y1H1_algad, Y1H1_pclp, Y1H1_eia, Y1H1_infoap, Y1H1_engleza, Y1H1_gac, matematica_baza, materii",
+            default: "",
           },
           {
             key: "englishFolders",
@@ -1552,7 +1557,7 @@ const GROUPS = [
               "",
               "Comma-separated. A folder listed inside another listed folder wins over it.",
             ],
-            default: "ccna, c_cpp, misc, development, psychology, security, networking, projects, network_designs",
+            default: "",
           },
         ],
       },
@@ -1916,7 +1921,7 @@ const RERENDER_DELAY_MS = 400; // wait for a slider drag to settle before re-ren
 
 // The warning in the reset-all modal (ResetAllModal, settings-tab block)
 const RESET_ALL_TEXT =
-  "Every toggle, slider, dropdown and text field goes back to its default, including the Romanian and English folder lists. This cannot be undone.";
+  "Every toggle, slider, dropdown and text field goes back to its default, and the Romanian and English folder lists become empty. This cannot be undone.";
 
 /* Settings saved by 2.1.0 had a justifiedText toggle; 2.2.0 has the textAlign
    dropdown. Carry the old choice over, then drop the old key. */
@@ -2117,7 +2122,7 @@ module.exports = class InterfaceTweaks extends Plugin {
 
     const language = this.hyphLanguage(path);
     if (language === "none") return;
-    const hyphenator = this.hyphenators[language] ?? this.hyphenators.ro; // an unknown saved value falls back to Romanian
+    const hyphenator = this.hyphenators[language] ?? this.hyphenators.en; // an unknown saved value falls back to English, the default
     const longWord = new RegExp(`\\p{L}{${this.settings.hyphMinWord},}`, "gu");
     for (const textNode of textNodesOf(el)) {
       if (!textNode.parentElement || textNode.parentElement.closest(HYPH_SKIP)) continue;
