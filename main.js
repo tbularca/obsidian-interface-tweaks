@@ -3,19 +3,6 @@
    Merged from the reading-view-tweaks plugin (2026-11-06), the CSS snippets
    compact-math and text-width (2026-11-04..07) and the hide toggles.
 
-   Split from Interface Tweaks 2.10.3 (2026-12-02, ticket #45) into
-   three plugins: obsidian-interface-tweaks (Interface Tweaks, general
-   tweaks), obsidian-md-minimap (Markdown Minimap) and obsidian-vault-tweaks
-   (Vault Tweaks, the tweaks built on this vault's layout). Each works
-   alone. Code more than one of them uses is copied into each between
-   "// ---- shared: <name>" marker comments and kept identical, which the
-   vault's .verificare/plugin_shared_check.py checks.
-   Since 2026-12-26 there is a fourth, obsidian-3d-graph (3D Graph):
-   the graph view tweak Interface Tweaks 3.5.0 held.
-   Version 3.0.0 is this plugin after the split: the minimap and the
-   vault tweaks went to the other two, and the ribbon button that opened
-   these settings was removed.
-
    How a toggle works: every tweak that has CSS owns a <style> element, present
    in the page only while its toggle is on. Some tweaks also run code
    (pdfViewportMarker, paragraphNumbers, wordCountDetails, keepEditingToolbar, fileColors). Turning a toggle off undoes its tweak at once; disabling
@@ -77,8 +64,8 @@
    headings, callout titles, code, math, external links, words with a capital
    after the first letter (acronyms), Kanban boards (their cards are too
    narrow; CSS_ALIGN keeps them left-aligned too). MOC notes are
-   hyphenated like any other note since 3.0.0; Vault Tweaks' Left-align
-   MOC notes keeps them from breaking at a soft hyphen (CSS hyphens: none).
+   hyphenated like any other note; a style that sets CSS hyphens: none
+   keeps a note from breaking at a soft hyphen.
    Changing a setting re-renders the open notes, so soft hyphens never linger.
 
    ## Hide selectors (Obsidian 1.15.0 app.js)
@@ -129,16 +116,16 @@ const syntaxTree = (() => {
   }
 })();
 
-// ---- shared: code-fence (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
+// ---- shared: code-fence ----
 const CODE_FENCE = /^\s*(```|~~~)/; // inside a code block, # and --- are code, not structure
 // ---- end shared: code-fence ----
 
-// ---- shared: hide (keep identical in obsidian-interface-tweaks, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
+// ---- shared: hide ----
 // CSS builder of a hide toggle: the rule that hides whatever the selector matches
 const hide = (selector) => () => `${selector} { display: none !important; }`;
 // ---- end shared: hide ----
 
-// ---- shared: requirements (keep identical in obsidian-interface-tweaks, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
+// ---- shared: requirements ----
 /* Requirements (2026-12-01): a tweak that needs something outside
    this plugin lists it in `requires`. The settings tab ends the tweak's
    title with them in brackets, each followed by a green check when present
@@ -156,11 +143,8 @@ const communityPlugin = (id, name) => ({
 });
 // ---- end shared: requirements ----
 
-// ---- shared: viewport-marker-look (keep identical in obsidian-interface-tweaks, obsidian-md-minimap; .verificare/plugin_shared_check.py) ----
-/* The viewport marker's look (2026-12-01), shared by the marker in PDF
-   thumbnails (obsidian-interface-tweaks, CSS_PDF_VIEWPORT_MARKER) and the
-   frame of the note minimap (obsidian-md-minimap, CSS_NOTE_MINIMAP), so
-   both look the same. color-mix() keeps the fill a tint of the
+// ---- shared: viewport-marker-look ----
+/* The look of the marker over the part in view (2026-12-01). color-mix() keeps the fill a tint of the
    accent colour (Obsidian's own CSS uses color-mix).
    Strength (2026-12-01: up to 100% it was too faint): up to 100% it
    is the opacity (0 to 1, hence the division by 100); from 100% to 150%
@@ -200,7 +184,7 @@ const viewportFrameRules = ({ border, fill }) =>
   ].join("\n  ");
 // ---- end shared: viewport-marker-look ----
 
-// ---- shared: window-frames (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-3d-graph; .verificare/plugin_shared_check.py) ----
+// ---- shared: window-frames ----
 /* Popout windows (2026-12-01: a note in a popout kept a blank
    minimap). A tab dragged out or opened in a new window lives in another
    window, with its own rendering: frames, ResizeObserver and computed style
@@ -258,7 +242,7 @@ class WindowFrames {
 }
 // ---- end shared: window-frames ----
 
-// ---- shared: markdown-views (keep identical in obsidian-interface-tweaks, obsidian-md-minimap; .verificare/plugin_shared_check.py) ----
+// ---- shared: markdown-views ----
 const MARKDOWN_VIEW_TYPE = "markdown"; // MarkdownView's view type (1.15.1 app.js: var Zs="markdown")
 // The CodeMirror fields (view.editor.cm) the minimap and the paragraph numbers read; missing after
 // an update: the feature leaves that editor alone (the minimap shows no frame while editing)
@@ -274,15 +258,12 @@ function isUsableEditor(cm) {
 }
 // ---- end shared: markdown-views ----
 
-// ---- shared: note-flags (keep identical in obsidian-interface-tweaks, obsidian-md-minimap; .verificare/plugin_shared_check.py) ----
+// ---- shared: note-flags ----
 /* Per-note on/off flags kept across restarts (2026-12-02): the paths
    of the notes that have a flag, saved in data.json under
    settings[NOTE_STATE_KEY][name]. They are not settings, so "Reset all"
    keeps them (TweaksSettingTab.resetAll). A renamed note keeps its flag,
-   a deleted one loses it. Used by the minimap (hidden notes,
-   obsidian-md-minimap) and the paragraph numbers (notes with numbers on,
-   obsidian-interface-tweaks), each in its own plugin's data.json.
-   NOTE_STATE_KEY is in the settings-tab block, which keeps it on a reset. */
+   a deleted one loses it. NOTE_STATE_KEY is in the settings-tab block, which keeps it on a reset. */
 class NoteFlags {
   // name: the list's key under NOTE_STATE_KEY; onRename: called when a flagged note was renamed
   constructor(plugin, name, onRename) {
@@ -325,9 +306,9 @@ class NoteFlags {
 }
 // ---- end shared: note-flags ----
 
-// ---- shared: styled-tooltips (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks, obsidian-3d-graph; .verificare/plugin_shared_check.py) ----
-/* Tooltips with a layout (2026-12-02): the word count's counts
-   (obsidian-interface-tweaks) and the settings' full explanations. A tooltip's text is plain (setText,
+// ---- shared: styled-tooltips ----
+/* Tooltips with a layout (2026-12-02), such as
+   the settings' full explanations. A tooltip's text is plain (setText,
    1.15.1 app.js), so its lines cannot be styled by CSS alone. A tooltip
    created with STYLED_TOOLTIP_CLASS (setTooltip's classes option) is
    rebuilt as one element per line: left-aligned, a block title (a line
@@ -339,9 +320,8 @@ class NoteFlags {
    the tooltip keeps the size Obsidian placed it by. Inline styles, so it
    needs no tweak's CSS to be on. Always on: only body's own children are
    watched (not its subtree, which would see every change in the app).
-   Each plugin of the split runs its own copy: the first one to see a
-   tooltip rebuilds it, and the others find no text left to rebuild
-   (styleTooltip), so they work alone and together. */
+   A tooltip already rebuilt has no text left to rebuild (styleTooltip),
+   so a second observer of this class leaves it alone. */
 const STYLED_TOOLTIP_CLASS = "interface-tweaks-styled-tooltip";
 
 class StyledTooltips {
@@ -398,10 +378,10 @@ class StyledTooltips {
 }
 // ---- end shared: styled-tooltips ----
 
-// ---- shared: settings-tab (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks, obsidian-3d-graph; .verificare/plugin_shared_check.py) ----
-/* The settings framework, the same in each plugin of the split (2026-12-02, ticket #45): a tab row of groups, info buttons, the
-   reset-all modal, requirement lines. Each plugin defines, outside this
-   block, GROUPS (its settings), ITEMS and DEFAULTS (built from GROUPS)
+// ---- shared: settings-tab ----
+/* The settings framework (2026-12-02): a tab row of groups,
+   info buttons, the reset-all modal, requirement lines. Defined outside this
+   block: GROUPS (its settings), ITEMS and DEFAULTS (built from GROUPS)
    and RESET_ALL_TEXT (the warning in the reset-all modal); the tab reads
    plugin.settings, plugin.save() and plugin.manifest.name. */
 
@@ -1094,10 +1074,8 @@ const CSS_CALLOUT_NO_SCROLL = () => `
 }
 `;
 
-/* Code colors (2026-12-10): code blocks in the owner's VS Code palette
-   (his theme "My Theme Dark", local.my-theme-1.5.3: One Dark with the syntax
-   "warmed ~10%"; the file lists One Dark's rules first and the warmed
-   ones after, and each color here is the last rule for its scope), one
+/* Code colors (2026-12-10): code blocks in the One Dark palette
+   with the syntax colors warmed by about 10%, one
    toggle per language in the "Code colors" tab, both views. Text only:
    the block's background stays Obsidian's. Inline code is left alone, since
    the rules select only code blocks: a <pre> holding <code
@@ -1108,7 +1086,7 @@ const CSS_CALLOUT_NO_SCROLL = () => `
 
    Obsidian colors code through --code-* variables (Obsidian 1.15.1
    app.css), so most roles are one variable. Where its grouping differs
-   from VS Code, a selector overrides it:
+   from the palette's roles, a selector overrides it:
    - Reading view (Prism): class-name and builtin share --code-function
      with functions; they get the type teal. The #include line is
      "token macro property" and would take the variable color; it gets the
@@ -1116,7 +1094,7 @@ const CSS_CALLOUT_NO_SCROLL = () => `
      CodeColors wraps them: CODE_VAR_CLASS salmon, CODE_NAMESPACE_CLASS
      (a name before ::) teal.
    - Editor (CodeMirror): #include is cm-meta, which Obsidian colors like a
-     comment; int/void are cm-type (purple, like VS Code's storage.type);
+     comment; int/void are cm-type (purple, like the keywords);
      namespace and struct names are cm-def (teal); nullptr and true are
      cm-atom (yellow). Function names are plain cm-variable, cm-def or
      cm-property there, so CodeColors marks such a name followed by "("
@@ -1274,7 +1252,7 @@ const CSS_PARAGRAPH_NUMBERS = (settings) => `
    (.metadata-property, Obsidian 1.15.1 app.js), so each key gets one
    attribute selector, lowercased the same way. */
 
-// ---- shared: css-string (keep identical in obsidian-interface-tweaks, obsidian-3d-graph; .verificare/plugin_shared_check.py) ----
+// ---- shared: css-string ----
 // A key as the inside of a double-quoted CSS string: a backslash or a quote would end it early
 const cssStringContent = (text) => text.replace(/[\\"]/g, "\\$&");
 // ---- end shared: css-string ----
@@ -1431,7 +1409,7 @@ const CSS_PDF_VIEWPORT_MARKER = (settings) => {
 `;
 };
 
-// ---- shared: core-plugin (keep identical in obsidian-interface-tweaks, obsidian-3d-graph; .verificare/plugin_shared_check.py) ----
+// ---- shared: core-plugin ----
 /* A core plugin, on. id = its key in .obsidian/core-plugins.json.
    app.internalPlugins.getEnabledPluginById returns the plugin only while it
    is on (internal, Obsidian 1.15.1 app.js). */
@@ -1852,7 +1830,7 @@ const GROUPS = [
         key: language.key,
         name: language.name,
         desc: [
-          `Code blocks marked ${language.fences.join(", ")} in VS Code's One Dark palette, warmed: purple keywords, blue functions, green strings, salmon variables, teal types, yellow numbers, gray operators, dim italic comments.`,
+          `Code blocks marked ${language.fences.join(", ")} in the One Dark palette, warmed: purple keywords, blue functions, green strings, salmon variables, teal types, yellow numbers, gray operators, dim italic comments.`,
           "Text colors only; the block background and inline code stay as they are.",
         ],
         css: (settings) => CSS_CODE_COLORS(language, settings),
@@ -2282,7 +2260,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     this.lastHyphSignature = this.hyphSignature();
   }
 
-  // ---- shared: plugin-settings (keep identical in obsidian-interface-tweaks, obsidian-md-minimap, obsidian-vault-tweaks, obsidian-3d-graph; .verificare/plugin_shared_check.py) ----
+  // ---- shared: plugin-settings ----
   // Add, refresh or remove the <style> element of every tweak that has CSS
   applyCss() {
     for (const item of ITEMS) {
@@ -2347,7 +2325,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     ]);
   }
 
-  // ---- shared: rerender-all (keep identical in obsidian-interface-tweaks, obsidian-vault-tweaks; .verificare/plugin_shared_check.py) ----
+  // ---- shared: rerender-all ----
   // Render every open note again in Reading view, which runs the post-processor again
   rerenderAll() {
     this.app.workspace.iterateAllLeaves((leaf) => {
@@ -2393,7 +2371,7 @@ module.exports = class InterfaceTweaks extends Plugin {
   hyphenateEl(el, path) {
     if (!this.settings.hyphenation || !path) return;
     const file = this.app.vault.getAbstractFileByPath(path);
-    // MOC notes are hyphenated too: Vault Tweaks' Left-align MOC notes turns their breaks off (hyphens: none)
+    // MOC notes are hyphenated too; CSS hyphens: none turns a note's breaks off
     // Kanban cards are too narrow for hyphens. The post-processor runs before
     // the card sits in the board, so the board is known by its file, not its DOM
     if (file && this.isKanbanBoard(file)) return;
