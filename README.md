@@ -2,7 +2,7 @@
 
 An Obsidian plugin that gathers small interface tweaks, each behind its own toggle in Settings > Interface Tweaks, one tab per group. Turning a toggle off undoes its tweak at once; disabling the plugin undoes them all.
 
-Until 2.10.3 this plugin also held the note minimap and the tweaks built on one study vault's layout. Version 3.0.0 split them off: the minimap is now [Markdown Minimap](../obsidian-md-minimap) and the vault tweaks are [Vault Tweaks](../obsidian-vault-tweaks). Version 3.6.0 moved the graph view tweak to [Graph Tweaks](../obsidian-graph-tweaks). Each of the four works alone. Hyphenation is general, but its two folder lists start with that vault's folders.
+Until 2.10.3 this plugin also held the note minimap and the tweaks built on one study vault's layout. Version 3.0.0 split them off: the minimap is now [Markdown Minimap](../obsidian-md-minimap) and the vault tweaks are [Vault Tweaks](../obsidian-vault-tweaks). Version 3.6.0 moved the graph view tweak to [3D Graph](../obsidian-3d-graph). Each of the four works alone. Hyphenation is general, but its two folder lists start with that vault's folders.
 
 ## What it does
 
