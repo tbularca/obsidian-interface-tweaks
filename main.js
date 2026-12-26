@@ -18,7 +18,7 @@
 
    How a toggle works: every tweak that has CSS owns a <style> element, present
    in the page only while its toggle is on. Some tweaks also run code
-   (pdfViewportMarker, paragraphNumbers, wordCountDetails, keepEditingToolbar). Turning a toggle off undoes its tweak at once; disabling
+   (pdfViewportMarker, paragraphNumbers, wordCountDetails, keepEditingToolbar, fileColors). Turning a toggle off undoes its tweak at once; disabling
    the plugin undoes all. Tweaks with numbers (widths, margins) have sliders, shown under their toggle only while it is on; the
    CSS is rebuilt from the settings on every change.
 
@@ -49,6 +49,9 @@
    paragraph in Reading view and Live Preview, outside the text column, so spacing and
    margins stay as they are. Off in every note until the button in the tab
    header turns it on for that note; details above class ParagraphNumbers.
+
+   File colors (2026-12-26): rules by tag, folder or file color the names in
+   the file explorer; details above class FileColors.
 
    Requirements (2026-12-01): a tweak that needs a plugin or a file lists it
    in `requires`; the settings tab marks each with a check or an x and
@@ -110,7 +113,7 @@
    the end of "description", and starts its message with it (2026-12-02): the minor number when the commit adds or changes a feature
    (3.0.0 -> 3.1.0), only the patch number when it holds fixes alone
    (3.1.0 -> 3.1.1). */
-const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField, loadPrism, Platform } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, TFolder, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField, loadPrism, Platform, getAllTags } = require("obsidian");
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration } = require("@codemirror/view");
 const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
@@ -1439,6 +1442,248 @@ const corePlugin = (id, name) => ({
 });
 // ---- end shared: core-plugin ----
 
+/* File colors (2026-12-26): rules in one text field color the rows of
+   the file explorer, "#moc = #d8cc96; ccna/ = teal". The target of a rule is
+   a tag (#moc, nested tags included), a folder (ccna/, its own row and all
+   in it) or one file (ccna/note.md). The most specific rule wins: a file's
+   own, then a tag's, then the deepest folder's; between two tags, the later
+   one. "Set color" in the explorer's right-click menu writes the same rules.
+
+   Obsidian 1.16.2 (app.js, app.css): a row is .nav-file-title or
+   .nav-folder-title with its path in data-path, and takes its text color
+   from the --nav-item-color variables. The rules set those variables on the
+   row, so the look of a dragged row stays Obsidian's. CSS cannot see tags,
+   so the colored paths of the tag rules are kept in a map, updated when a
+   note's metadata changes. */
+const FILE_COLOR_RULES_KEY = "fileColorRules";
+const FILE_COLOR_STATES = ["", "-hover", "-active", "-selected"]; // endings of --nav-item-color, one per row state
+const FILE_COLOR_START = "#d8cc96"; // where the color picker starts for a row with no color of its own
+const FILE_COLOR_ICON = "palette";
+const FILE_EXPLORER_MENU = "file-explorer-context-menu"; // the menu events' source for the file explorer
+
+/* "target = color; target = color" as [{ target, color }]. A color holds no
+   "=" or ";", so a path may contain either and still be read whole. */
+function parseFileColorRules(text) {
+  const rulePattern = /([^\s;][^]*?)\s*=\s*([^=;\s][^=;]*?)\s*(?:;|$)/g;
+  return [...String(text || "").matchAll(rulePattern)].map(([, target, color]) => ({
+    target: target.replace(/^\/+/, ""),
+    color,
+  }));
+}
+
+const formatFileColorRules = (rules) => rules.map(({ target, color }) => `${target} = ${color}`).join("; ");
+
+const isTagRule = (rule) => rule.target.startsWith("#");
+const isFolderRule = (rule) => rule.target.endsWith("/");
+
+// The color the tag rules give a note with these tags ("#moc", ...), or null; #moc also covers #moc/course
+function tagRuleColor(rules, tags) {
+  const lowerTags = tags.map((tag) => tag.toLowerCase());
+  const matching = rules.filter((rule) => {
+    const ruleTag = rule.target.toLowerCase();
+    return isTagRule(rule) && lowerTags.some((tag) => tag === ruleTag || tag.startsWith(`${ruleTag}/`));
+  });
+  return matching.at(-1)?.color ?? null;
+}
+
+// The rules after a file or folder moved from oldPath to newPath
+function renameInFileColorRules(rules, oldPath, newPath) {
+  const oldFolder = `${oldPath}/`;
+  return rules.map((rule) => {
+    if (isTagRule(rule)) return rule;
+    if (rule.target === oldPath) return { ...rule, target: newPath };
+    if (!rule.target.startsWith(oldFolder)) return rule;
+    return { ...rule, target: `${newPath}/${rule.target.slice(oldFolder.length)}` };
+  });
+}
+
+/* The CSS of all rules. Every selector has the same weight, so the last one
+   wins: folders from the outermost in, then tagColors (path -> color, from
+   the tag rules), then single files. */
+function fileColorCss(rules, tagColors) {
+  const rowsWith = (attribute) => `:is(.nav-file-title, .nav-folder-title)[data-path${attribute}]`;
+  const rowsAt = (path) => rowsWith(`="${cssStringContent(path)}"`);
+  const colorRows = (selector, color) =>
+    `${selector} { ${FILE_COLOR_STATES.map((state) => `--nav-item-color${state}: ${color};`).join(" ")} }`;
+
+  const folders = rules.filter((rule) => !isTagRule(rule) && isFolderRule(rule));
+  folders.sort((first, second) => first.target.length - second.target.length);
+  const files = rules.filter((rule) => !isTagRule(rule) && !isFolderRule(rule));
+  return [
+    ...folders.map(({ target, color }) =>
+      colorRows(`${rowsAt(target.slice(0, -1))}, ${rowsWith(`^="${cssStringContent(target)}"`)}`, color)
+    ),
+    ...[...tagColors].map(([path, color]) => colorRows(rowsAt(path), color)),
+    ...files.map(({ target, color }) => colorRows(rowsAt(target), color)),
+  ].join("\n");
+}
+
+// The color picker "Set color" opens. onChoose gets the picked color, or null for Remove
+class FileColorModal extends Modal {
+  constructor(app, title, currentColor, onChoose) {
+    super(app);
+    this.title = title;
+    this.currentColor = currentColor; // the rule's color, or null without a rule
+    this.onChoose = onChoose;
+  }
+
+  onOpen() {
+    this.titleEl.setText(this.title);
+    // The picker takes only #rrggbb; a rule typed as a name or rgb() starts from the default
+    let picked = /^#[0-9a-f]{6}$/i.test(this.currentColor ?? "") ? this.currentColor : FILE_COLOR_START;
+    new Setting(this.contentEl).setName("Color").addColorPicker((picker) =>
+      picker.setValue(picked).onChange((value) => {
+        picked = value;
+      })
+    );
+
+    const choose = (color) => {
+      this.close();
+      this.onChoose(color);
+    };
+    const buttons = this.contentEl.createDiv({ cls: "modal-button-container" }); // Obsidian's modal button row
+    if (this.currentColor) {
+      buttons.createEl("button", { text: "Remove color" }).addEventListener("click", () => choose(null));
+    }
+    buttons.createEl("button", { text: "Save", cls: ACTIVE_TAB_CLASS }).addEventListener("click", () => choose(picked));
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+class FileColors {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.styleEl = null; // in the page while on
+    this.stopListening = []; // one function per listener, while on
+    this.rulesText = null; // the setting the rules below were read from
+    this.rules = []; // the rules with a valid color
+    this.tagColors = new Map(); // note path -> color, from the tag rules
+  }
+
+  // Called on every settings change: the rules are read again only when their text changed
+  setEnabled(enabled) {
+    if (enabled && !this.styleEl) this.start();
+    if (!enabled && this.styleEl) this.stop();
+    const rulesText = this.plugin.settings[FILE_COLOR_RULES_KEY];
+    if (!enabled || rulesText === this.rulesText) return;
+    this.rulesText = rulesText;
+    this.rules = parseFileColorRules(rulesText).filter((rule) => CSS.supports("color", rule.color));
+    this.scanTags();
+  }
+
+  start() {
+    this.styleEl = document.createElement("style");
+    this.styleEl.id = `${STYLE_ID_PREFIX}fileColors`;
+    document.head.appendChild(this.styleEl);
+
+    const { workspace, vault, metadataCache } = this.plugin.app;
+    const listen = (source, event, handler) => {
+      const ref = source.on(event, handler);
+      this.stopListening.push(() => source.offref(ref));
+    };
+    listen(metadataCache, "changed", (file, _text, cache) => this.updateTags(file.path, cache));
+    // At startup the plugin can run before the note index is loaded: scan once more when it is
+    let indexScanned = false;
+    listen(metadataCache, "resolved", () => {
+      if (indexScanned) return;
+      indexScanned = true;
+      this.scanTags();
+    });
+    listen(vault, "rename", (file, oldPath) => this.followRename(file.path, oldPath));
+    listen(workspace, "file-menu", (menu, file, source) => this.addMenuItem(menu, [file], source));
+    listen(workspace, "files-menu", (menu, files, source) => this.addMenuItem(menu, files, source));
+  }
+
+  stop() {
+    for (const stopOne of this.stopListening) stopOne();
+    this.stopListening = [];
+    this.styleEl.remove();
+    this.styleEl = null;
+    this.rulesText = null; // turned on again: read the rules and the tags afresh
+  }
+
+  draw() {
+    this.styleEl.textContent = fileColorCss(this.rules, this.tagColors);
+  }
+
+  tagColorOf(cache) {
+    return cache ? tagRuleColor(this.rules, getAllTags(cache) ?? []) : null;
+  }
+
+  // Every note's color from the tag rules; without a tag rule no note is looked at
+  scanTags() {
+    this.tagColors.clear();
+    if (this.rules.some(isTagRule)) {
+      const { vault, metadataCache } = this.plugin.app;
+      for (const file of vault.getMarkdownFiles()) {
+        const color = this.tagColorOf(metadataCache.getFileCache(file));
+        if (color) this.tagColors.set(file.path, color);
+      }
+    }
+    this.draw();
+  }
+
+  // One note changed: redraw only if its color did
+  updateTags(path, cache) {
+    const color = this.tagColorOf(cache);
+    if (color === (this.tagColors.get(path) ?? null)) return;
+    if (color) this.tagColors.set(path, color);
+    else this.tagColors.delete(path);
+    this.draw();
+  }
+
+  // Obsidian reports a renamed folder and each file in it, so every path arrives here
+  followRename(newPath, oldPath) {
+    const tagColor = this.tagColors.get(oldPath);
+    if (tagColor) {
+      this.tagColors.delete(oldPath);
+      this.tagColors.set(newPath, tagColor);
+      this.draw();
+    }
+    const rules = this.savedRules();
+    const renamed = renameInFileColorRules(rules, oldPath, newPath);
+    if (renamed.some((rule, index) => rule !== rules[index])) this.saveRules(renamed);
+  }
+
+  // All rules of the setting, also those with an invalid color, so a rewrite keeps them
+  savedRules() {
+    return parseFileColorRules(this.plugin.settings[FILE_COLOR_RULES_KEY]);
+  }
+
+  saveRules(rules) {
+    this.plugin.settings[FILE_COLOR_RULES_KEY] = formatFileColorRules(rules);
+    this.plugin.save().catch((error) => console.error(`${this.plugin.manifest.name}: could not save`, error));
+  }
+
+  addMenuItem(menu, files, source) {
+    if (source !== FILE_EXPLORER_MENU) return;
+    // The vault's root has no row to color (a right-click on the empty space under the files)
+    const targets = files
+      .filter((file) => file.path !== "/")
+      .map((file) => (file instanceof TFolder ? `${file.path}/` : file.path));
+    if (targets.length === 0) return;
+    menu.addItem((item) =>
+      item
+        .setTitle("Set color")
+        .setIcon(FILE_COLOR_ICON)
+        .onClick(() => this.askColor(targets))
+    );
+  }
+
+  askColor(targets) {
+    const current = this.savedRules().find((rule) => targets.includes(rule.target))?.color ?? null;
+    const title = targets.length === 1 ? `Color of ${targets[0]}` : `Color of ${targets.length} items`;
+    new FileColorModal(this.plugin.app, title, current, (color) => {
+      const rules = this.savedRules().filter((rule) => !targets.includes(rule.target));
+      if (color) rules.push(...targets.map((target) => ({ target, color })));
+      this.saveRules(rules);
+    }).open();
+  }
+}
+
 const EDITING_TOOLBAR_PLUGIN = communityPlugin("editing-toolbar", "Editing Toolbar");
 const GIT_PLUGIN = communityPlugin("obsidian-git", "Git");
 const DOCX_PART = { ...communityPlugin("docxer", "Docxer"), part: "docx" };
@@ -1724,6 +1969,35 @@ const GROUPS = [
         default: false,
         css: hide('.workspace-tab-header[data-type="outgoing-link"]'),
       },
+      {
+        key: "fileColors",
+        name: "File colors",
+        short: "Colors files and folders in the file explorer, by rules.",
+        desc: [
+          "Colors the names of files and folders in the file explorer.",
+          "",
+          "How to use:",
+          "Right-click a file, a folder or a selection and choose Set color, or write the rules below.",
+          "A color set on a folder covers everything in it.",
+        ],
+        texts: [
+          {
+            key: FILE_COLOR_RULES_KEY,
+            name: "Color rules",
+            short: "Tag, folder or file = color, separated by semicolons.",
+            desc: [
+              "Tag, folder or file = color, separated by semicolons.",
+              "",
+              "Example:",
+              "#moc = #d8cc96; projects/ = teal; notes/todo.md = rgb(200, 120, 120)",
+              "",
+              "A folder ends with a slash. Any CSS color works; a rule with an invalid one is skipped.",
+              "The most specific rule wins: a file's own, then a tag's, then the deepest folder's.",
+            ],
+            default: "",
+          },
+        ],
+      },
     ],
   },
   {
@@ -1921,7 +2195,7 @@ const RERENDER_DELAY_MS = 400; // wait for a slider drag to settle before re-ren
 
 // The warning in the reset-all modal (ResetAllModal, settings-tab block)
 const RESET_ALL_TEXT =
-  "Every toggle, slider, dropdown and text field goes back to its default, and the Romanian and English folder lists become empty. This cannot be undone.";
+  "Every toggle, slider, dropdown and text field goes back to its default, and the Romanian and English folder lists and the file color rules become empty. This cannot be undone.";
 
 /* Settings saved by 2.1.0 had a justifiedText toggle; 2.2.0 has the textAlign
    dropdown. Carry the old choice over, then drop the old key. */
@@ -1978,6 +2252,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     // Properties block collapsed when a note opens: one workspace listener while on
     this.collapseProperties = new CollapseProperties(this);
     this.collapseProperties.setEnabled(this.settings.collapseProperties);
+    // File colors: one <style>, the explorer's menu and the note index followed while on
+    this.fileColors = new FileColors(this);
+    this.app.workspace.onLayoutReady(() => this.fileColors.setEnabled(this.settings.fileColors));
     // Viewport marker in PDF thumbnails: finds each PDF's viewer through the zoom button
     this.pdfViewportMarkers = new PdfViewportMarkers(this);
     this.app.workspace.onLayoutReady(() => this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker));
@@ -2043,6 +2320,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.collapseProperties) this.collapseProperties.setEnabled(this.settings.collapseProperties);
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker);
     if (this.paragraphNumbers) this.paragraphNumbers.setEnabled(this.settings.paragraphNumbers);
+    if (this.fileColors) this.fileColors.setEnabled(this.settings.fileColors);
     if (this.codeColors) this.codeColors.setLanguages(this.settings);
 
     const signature = this.hyphSignature();
@@ -2214,6 +2492,7 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.wordCountDetails) this.wordCountDetails.setEnabled(false);
     if (this.keepEditingToolbar) this.keepEditingToolbar.setEnabled(false);
     if (this.collapseProperties) this.collapseProperties.setEnabled(false);
+    if (this.fileColors) this.fileColors.setEnabled(false);
     // Removes every marker and the PDF listeners, which Obsidian does not know about
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(false);
     // Removes every header button and the class that shows the numbers
