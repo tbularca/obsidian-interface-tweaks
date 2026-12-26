@@ -13,13 +13,14 @@ Until 2.10.3 this plugin also held the note minimap and the tweaks built on one 
 | Note tools | Faint paragraph numbers outside the text (off in every note, a header button turns them on per note, remembered); the Editing Toolbar kept when the window loses focus; properties named in a comma-separated list hidden from the Properties block (they stay in the file); every note opens with its Properties block collapsed |
 | Sidebars | Hide the help button and the backlinks, properties and outgoing links tabs |
 | Status bar | Hide the backlinks and properties counts, the sync icon, the Editing Toolbar button and the Git status icon; the status bar shown on Android, above the bottom navigation bar; font size button; zoom button; word count details on hover (words, characters, lines and paragraphs in Reading and Source view, the note's figures and links); Git menu on the Git plugin's branch name |
+| Graph | A File types section in the graph view's own settings, with a button that opens it: show or hide, color and count per kind of file (notes, drawings, PDF, SVG, images, office files, e-books, media, code, tags, missing notes), size of the files' dots, files left without links hidden, a switch (also a command) that ignores the color groups so only file types show, and the dots of a folder or file lit while the pointer is on it in the file explorer, and the folders of a dot marked there while the pointer is on the dot. Faster lines: all links drawn in one call on the graphics card. SVG images start hidden |
 | PDF | A marker in the thumbnail sidebar showing the part of each page the main view shows (frame or bar, adjustable strength) |
 
 Each setting shows a one-line summary; holding the pointer on the info button beside it for half a second shows the full explanation, and a search shows the full text of every match.
 
 A tweak that needs something outside the plugin (another plugin or a core plugin) lists it in its info tooltip, under Requires (or Optional, as "docx with the Docxer plugin"), with a green check when it is present and a red x when it is not. While a required one is missing, the tweak is grayed out and its toggle is locked; without an optional one it still works, only not for that file type.
 
-The buttons have command palette entries too (Interface Tweaks: Toggle paragraph numbers, Increase/Decrease/Reset font size, Zoom in/out, Reset zoom, Fit to page), so each can get a hotkey.
+The buttons have command palette entries too (Interface Tweaks: Toggle paragraph numbers, Toggle color groups in the graph, Increase/Decrease/Reset font size, Zoom in/out, Reset zoom, Fit to page), so each can get a hotkey.
 
 How each tweak works, and which Obsidian internals it relies on, is explained in the header comment of `main.js` and above each class. Code the three plugins share sits between `// ---- shared: <name>` marker comments and is kept identical in all of them.
 
