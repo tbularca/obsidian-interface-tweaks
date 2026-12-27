@@ -21,8 +21,8 @@
 
    Zoom button (2026-11-13): a status bar button, shown while the active tab
    is a note or another file (PDF, image, docx, epub...; not a canvas), that
-   opens up/down arrows and a zoom slider for that tab; details above class
-   ZoomButton.
+   opens up/down arrows and a zoom slider for that tab; in an image tab,
+   dragging moves the picture (2026-12-27); details above class ZoomButton.
 
    Git menu (2026-12-01): a click on the Git plugin's branch name in the
    status bar opens a menu of its main commands; details above class GitMenu.
@@ -1344,6 +1344,13 @@ const CSS_ZOOM_PANEL = () =>
 .interface-tweaks-zoom-panel .interface-tweaks-zoom-row {
   margin-top: 12px;
 }
+/* An image tab: the picture can be dragged (ZoomButton.startPan) */
+.workspace-leaf-content[data-type="image"] .image-container img {
+  cursor: grab;
+}
+.workspace-leaf-content[data-type="image"] .interface-tweaks-panning .image-container img {
+  cursor: grabbing;
+}
 `;
 
 /* Git menu (2026-12-01): the panel has the font size panel's look under its
@@ -2066,7 +2073,8 @@ const GROUPS = [
           "",
           "How to use:",
           "Click it for up/down arrows and a zoom slider for the whole tab; outside notes, also a Fit button.",
-          "Outside notes, Ctrl + wheel zooms 5% per notch.",
+          "Outside notes, Ctrl + wheel zooms 5% per notch; in an image tab, toward the pointer.",
+          "In an image tab, drag a picture larger than the tab to move it.",
         ],
         requires: [DOCX_PART, EPUB_PART],
         css: CSS_ZOOM_PANEL,
@@ -2663,9 +2671,17 @@ class FontSizeButton {
    created after the tab opens, so the button looks for it again a few times
    (PDF_RETRY_*).
 
-   Every other tab: CSS zoom on each child of the view's content element,
-   remembered per tab while the tab stays open. The 100% button, turning the
-   toggle off or disabling the plugin removes it.
+   Image tabs (2026-12-27): Obsidian caps the picture at the width of
+   the tab (max-width: 100%, measured in 1.16.2), so CSS zoom on the container
+   left a large picture as it was. The zoom sets the picture's width instead;
+   100% = the size Obsidian gives it. The point under the pointer (Ctrl +
+   wheel), or the middle of the tab (panel, commands), stays in place, and
+   dragging with the left button scrolls the tab.
+
+   Every other tab: CSS zoom on each child of the view's content element.
+
+   The zoom of an image or other tab is remembered while the tab stays open.
+   The 100% button, turning the toggle off or disabling the plugin removes it.
 
    No zoom is applied on its own: every file opens the way Obsidian shows it,
    and the panel changes only the current tab (2026-11-13, after a
@@ -2680,6 +2696,8 @@ const ZOOM_ICON = "zoom-in"; // Lucide icon shipped with Obsidian 1.15.1
 // A canvas has its own zoom, so it does not get this one
 const ZOOM_SKIP_EXTENSIONS = ["canvas"];
 const PDF_VIEW_TYPE = "pdf";
+const IMAGE_VIEW_TYPE = "image"; // Obsidian's view of an image file, svg included (1.16.2)
+const PANNING_CLASS = "interface-tweaks-panning"; // on the tab's content while its picture is dragged
 /* Fit button (2026-12-01), not shown for notes. PDF: PDF.js's own
    "page-width" scale (page as wide as the tab; "page-fit", the whole page
    height included, left a portrait page small in a wide tab). Image: Obsidian's image view puts
@@ -2709,6 +2727,10 @@ class ZoomButton {
     this.pdfRetries = 0; // looks so far for the viewer of a PDF still loading
     this.pdfRetryTimer = null; // the pending one of those looks, or null
     this.onPdfScale = () => this.updateLabel();
+    // The drag of a picture: the scrolled element, the pointer and the scroll at its start; or null
+    this.pan = null;
+    // One function, so adding it twice to the same picture still calls it once
+    this.onImageLoad = () => this.refresh();
 
     // Obsidian removes a status bar item by itself when the plugin unloads
     this.buttonEl = plugin.addStatusBarItem();
@@ -2730,7 +2752,12 @@ class ZoomButton {
       capture: true,
       passive: false,
     });
-    plugin.registerDomEvent(document, "mousedown", (event) => this.collapseIfOutside(event));
+    plugin.registerDomEvent(document, "mousedown", (event) => {
+      this.collapseIfOutside(event);
+      this.startPan(event);
+    });
+    plugin.registerDomEvent(document, "mousemove", (event) => this.onPan(event));
+    plugin.registerDomEvent(document, "mouseup", () => this.endPan());
     plugin.registerDomEvent(document, "keydown", (event) => {
       if (event.key === "Escape") this.collapse();
     });
@@ -2740,6 +2767,7 @@ class ZoomButton {
   setEnabled(enabled) {
     this.enabled = enabled;
     if (!enabled) {
+      this.endPan();
       for (const view of this.cssZoom.keys()) this.applyCssZoom(view, ZOOM_DEFAULT);
       this.cssZoom.clear();
       if (this.pdfRetryTimer !== null) window.clearTimeout(this.pdfRetryTimer);
@@ -2758,6 +2786,12 @@ class ZoomButton {
 
   isPdf(view) {
     return view?.getViewType() === PDF_VIEW_TYPE;
+  }
+
+  // The picture of an image tab, or null (another kind of tab)
+  imageOf(view) {
+    if (view?.getViewType() !== IMAGE_VIEW_TYPE) return null;
+    return view.contentEl.querySelector(FIT_IMAGE_SELECTOR);
   }
 
   // PDF.js's viewer of a PDF tab, or null (not a PDF, or still loading)
@@ -2832,8 +2866,10 @@ class ZoomButton {
     this.sliderEl.value = String(zoom);
   }
 
-  // A zoom chosen in the panel, for the current tab only
-  setZoom(zoom) {
+  /* A zoom chosen in the panel, for the current tab only. In an image tab the
+     picture stays in place at `point` ({ x, y } in the window), by default
+     the middle of the tab. */
+  setZoom(zoom, point = null) {
     const pdfViewer = this.pdfViewerOf(this.view);
     if (pdfViewer) {
       pdfViewer.currentScale = zoom / 100; // fires scalechanging, which calls updateLabel()
@@ -2842,8 +2878,70 @@ class ZoomButton {
     // A PDF still loading has nothing to zoom yet
     if (this.isPdf(this.view)) return;
 
+    const keepInPlace = this.holdImageAt(point);
     this.storeCssZoom(this.view, zoom);
+    keepInPlace();
     this.updateLabel();
+  }
+
+  /* Remember which part of the current tab's picture is at a point of the
+     window; the function returned scrolls that part back there after a zoom.
+     Does nothing in a tab without a picture. */
+  holdImageAt(point) {
+    const imageEl = this.imageOf(this.view);
+    const before = imageEl?.getBoundingClientRect();
+    if (!before?.width || !before.height) return () => {};
+
+    const areaEl = this.view.contentEl;
+    const area = areaEl.getBoundingClientRect();
+    const { x, y } = point ?? { x: area.left + area.width / 2, y: area.top + area.height / 2 };
+    const shareX = (x - before.left) / before.width;
+    const shareY = (y - before.top) / before.height;
+    return () => {
+      const after = imageEl.getBoundingClientRect();
+      areaEl.scrollLeft += after.left + shareX * after.width - x;
+      areaEl.scrollTop += after.top + shareY * after.height - y;
+    };
+  }
+
+  /* Left button pressed on the picture of an image tab: start moving it, if
+     it is larger than the tab. A smaller one keeps Obsidian's own drag. */
+  startPan(event) {
+    if (!this.enabled || event.button !== 0) return;
+    const imageEl = event.target.closest?.(FIT_IMAGE_SELECTOR);
+    const areaEl = imageEl?.closest(`[data-type="${IMAGE_VIEW_TYPE}"] .view-content`);
+    if (!areaEl) return;
+    const fits = areaEl.scrollWidth <= areaEl.clientWidth && areaEl.scrollHeight <= areaEl.clientHeight;
+    if (fits) return;
+
+    event.preventDefault(); // no drag of the image file
+    areaEl.classList.add(PANNING_CLASS);
+    this.pan = {
+      areaEl,
+      x: event.clientX,
+      y: event.clientY,
+      scrollLeft: areaEl.scrollLeft,
+      scrollTop: areaEl.scrollTop,
+    };
+  }
+
+  // The picture follows the pointer
+  onPan(event) {
+    if (!this.pan) return;
+    // Button released outside the window: no mouseup came
+    if ((event.buttons & 1) === 0) {
+      this.endPan();
+      return;
+    }
+    const { areaEl, x, y, scrollLeft, scrollTop } = this.pan;
+    areaEl.scrollLeft = scrollLeft - (event.clientX - x);
+    areaEl.scrollTop = scrollTop - (event.clientY - y);
+  }
+
+  endPan() {
+    if (!this.pan) return;
+    this.pan.areaEl.classList.remove(PANNING_CLASS);
+    this.pan = null;
   }
 
   // The Fit button: page width for a PDF or docx, the whole picture for an image (see FIT_* above)
@@ -2867,11 +2965,11 @@ class ZoomButton {
     let ratio = 1;
     const imageEl = areaEl.querySelector(FIT_IMAGE_SELECTOR);
     const pageEl = areaEl.querySelector(FIT_PAGE_SELECTOR);
-    if (imageEl && imageEl.naturalWidth) {
-      ratio = Math.min(
-        areaEl.clientWidth / imageEl.naturalWidth,
-        areaEl.clientHeight / imageEl.naturalHeight
-      );
+    if (imageEl && imageEl.offsetWidth && imageEl.offsetHeight) {
+      const { paddingLeft, paddingRight, paddingTop, paddingBottom } = areaEl.win.getComputedStyle(areaEl);
+      const width = areaEl.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+      const height = areaEl.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
+      ratio = Math.min(width / imageEl.offsetWidth, height / imageEl.offsetHeight);
     } else if (pageEl && pageEl.offsetWidth) {
       ratio = areaEl.clientWidth / pageEl.offsetWidth;
     }
@@ -2897,14 +2995,14 @@ class ZoomButton {
     // Wheel up (negative deltaY) zooms in
     const direction = this.wheelDelta < 0 ? 1 : -1;
     this.wheelDelta = 0;
-    this.stepZoom(direction * ZOOM_STEP);
+    this.stepZoom(direction * ZOOM_STEP, { x: event.clientX, y: event.clientY });
   }
 
-  // One arrow click: the zoom plus delta, kept inside the slider's limits
-  stepZoom(delta) {
+  // One arrow click or wheel notch (`point` = the pointer): the zoom plus delta, inside the slider's limits
+  stepZoom(delta, point = null) {
     const zoom = this.currentZoom();
     const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom + delta));
-    if (next !== zoom) this.setZoom(next);
+    if (next !== zoom) this.setZoom(next, point);
   }
 
   // CSS zoom on a tab, remembered while it stays open (100% = none)
@@ -2917,10 +3015,35 @@ class ZoomButton {
     }
   }
 
-  // CSS zoom on each child of the tab's content; 100% removes it
+  // CSS zoom on each child of the tab's content, or the width of its picture; 100% removes it
   applyCssZoom(view, zoom) {
+    const imageEl = this.imageOf(view);
+    if (imageEl) {
+      this.applyImageZoom(view.contentEl, imageEl, zoom);
+      return;
+    }
     const value = zoom === ZOOM_DEFAULT ? "" : String(zoom / 100);
     for (const child of view.contentEl.children) child.style.zoom = value;
+  }
+
+  /* The picture at zoom % of the size Obsidian gives it, which is measured
+     again each time: it changes with the width of the tab. */
+  applyImageZoom(areaEl, imageEl, zoom) {
+    const { scrollLeft, scrollTop } = areaEl;
+    imageEl.style.maxWidth = "";
+    imageEl.style.width = "";
+    if (zoom !== ZOOM_DEFAULT) {
+      if (!imageEl.complete) {
+        imageEl.addEventListener("load", this.onImageLoad, { once: true });
+        return;
+      }
+      const width = (imageEl.offsetWidth * zoom) / 100;
+      imageEl.style.maxWidth = "none";
+      imageEl.style.width = `${width}px`;
+    }
+    // The measuring made the page small for a moment, which moves the scroll
+    areaEl.scrollLeft = scrollLeft;
+    areaEl.scrollTop = scrollTop;
   }
 
   // A click on the button: open the panel, or close it when it is open
