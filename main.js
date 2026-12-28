@@ -1074,8 +1074,7 @@ const CSS_CALLOUT_NO_SCROLL = () => `
 }
 `;
 
-/* Code colors (2026-12-10): code blocks in the One Dark palette
-   with the syntax colors warmed by about 10%, one
+/* Code colors (2026-12-10): code blocks in a warm palette, one
    toggle per language in the "Code colors" tab, both views. Text only:
    the block's background stays Obsidian's. Inline code is left alone, since
    the rules select only code blocks: a <pre> holding <code
@@ -1837,7 +1836,7 @@ const GROUPS = [
         key: language.key,
         name: language.name,
         desc: [
-          `Code blocks marked ${language.fences.join(", ")} in the One Dark palette, warmed: purple keywords, blue functions, green strings, salmon variables, teal types, yellow numbers, gray operators, dim italic comments.`,
+          `Code blocks marked ${language.fences.join(", ")} in a warm palette: purple keywords, blue functions, green strings, salmon variables, teal types, yellow numbers, gray operators, dim italic comments.`,
           "Text colors only; the block background and inline code stay as they are.",
         ],
         css: (settings) => CSS_CODE_COLORS(language, settings),
