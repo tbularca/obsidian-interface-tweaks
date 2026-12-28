@@ -13,7 +13,7 @@ The headings below are the tabs of the settings page.
 | Tweak | What it does |
 |---|---|
 | Wider text | Sets the width of the text column and its side margins |
-| Text alignment | Makes paragraphs justified or ragged right (Reading view only) |
+| Text alignment | Justifies the text, so both edges are straight, as in a book, or leaves the right edge ragged (Reading view only) |
 | Compact prose spacing | Puts less space between paragraphs |
 | Compact math spacing | Puts less space around formulas |
 | Hyphenation | Splits long words at the end of a line, in English or Romanian (Reading view only) |
