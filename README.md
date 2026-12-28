@@ -1,34 +1,90 @@
 # Interface Tweaks
 
-An Obsidian plugin that gathers small interface tweaks, each behind its own toggle in Settings > Interface Tweaks, one tab per group. Turning a toggle off undoes its tweak at once; disabling the plugin undoes them all.
+An Obsidian plugin with small changes to Obsidian's interface. Each one has its own switch in Settings > Interface Tweaks, so you use only the ones you want. Switching one off undoes it at once; disabling the plugin undoes them all.
 
-Hyphenation starts in English for every note, with both folder lists empty. Text alignment and hyphenation work in Reading view only; to open notes in it, set Settings > Editor > Default view for new tabs.
+After the install everything is on, except the code colors, Hide outgoing links tab and Hide Git status icon.
 
 ## What it does
 
-| Group | Tweaks |
+The headings below are the tabs of the settings page.
+
+### Text
+
+| Tweak | What it does |
 |---|---|
-| Text | Wider text, text alignment (Reading view only), compact prose and math spacing, hyphenation (Reading view only; Romanian and English, by folder lists), subtle callouts, callouts without scrollbars |
-| Code colors | Code blocks in a warm palette (text colors only, in Reading view and the editor), one toggle per language: C/C++, Python, Java, JavaScript/TypeScript, LaTeX, Bash/shell, HTML/XML, CSS, PHP, SQL, JSON/YAML/config, Docker/CMake/nginx; custom colors per role, each field resetting to its default color |
-| Note tools | Faint paragraph numbers outside the text (off in every note, a header button turns them on per note, remembered); the Editing Toolbar kept when the window loses focus; properties named in a comma-separated list hidden from the Properties block (they stay in the file); every note opens with its Properties block collapsed |
-| Sidebars | Hide the help button and the backlinks, properties and outgoing links tabs; color files and folders in the file explorer, by tag, folder or file, from the right-click menu or a list of rules (empty at first) |
-| Status bar | Hide the backlinks and properties counts, the sync icon, the Editing Toolbar button and the Git status icon; the status bar shown on Android, above the bottom navigation bar; font size button; zoom button, also with Ctrl + wheel, and dragging to move a zoomed picture in an image tab; word count details on hover (words, characters, lines and paragraphs in Reading and Source view, the note's figures and links); Git menu on the Git plugin's branch name |
-| PDF | A marker in the thumbnail sidebar showing the part of each page the main view shows (frame or bar, adjustable strength) |
+| Wider text | Sets the width of the text column and its side margins |
+| Text alignment | Makes paragraphs justified or ragged right (Reading view only) |
+| Compact prose spacing | Puts less space between paragraphs |
+| Compact math spacing | Puts less space around formulas |
+| Hyphenation | Splits long words at the end of a line, in English or Romanian (Reading view only) |
+| Subtle callouts | Gives callouts paler colors |
+| Callouts without scrollbars | Lets a callout grow as tall as its content |
 
-Each setting shows a one-line summary; holding the pointer on the info button beside it for half a second shows the full explanation, and a search shows the full text of every match.
+Hyphenation uses English for every note. To use Romanian for some folders, list them in its settings. To open notes in Reading view, set Settings > Editor > Default view for new tabs.
 
-A tweak that needs something outside the plugin (another plugin or a core plugin) lists it in its info tooltip, under Requires (or Optional, as "docx with the Docxer plugin"), with a green check when it is present and a red x when it is not. While a required one is missing, the tweak is grayed out and its toggle is locked; without an optional one it still works, only not for that file type.
+### Code colors
 
-The buttons have command palette entries too (Interface Tweaks: Toggle paragraph numbers, Increase/Decrease/Reset font size, Zoom in/out, Reset zoom, Fit to page), so each can get a hotkey.
+| Tweak | What it does |
+|---|---|
+| One switch per language | Colors the text of code blocks in a warm palette, in Reading view and in the editor |
+| Custom colors | Lets you choose your own color for keywords, strings, comments and the rest |
 
-How each tweak works, and which Obsidian internals it relies on, is explained in the header comment of `main.js` and above each class.
+Languages: C/C++, Python, Java, JavaScript/TypeScript, LaTeX, Bash/shell, HTML/XML, CSS, PHP, SQL, JSON/YAML/config and Docker/CMake/nginx.
+
+### Note tools
+
+| Tweak | What it does |
+|---|---|
+| Paragraph numbers | Shows a faint number beside each paragraph; you turn it on per note, with a button in the tab header |
+| Hide chosen properties | Hides the properties you list from the top of every note; they stay in the file |
+| Collapse properties | Opens every note with its Properties block folded |
+| Keep the Editing Toolbar when the window loses focus | Stops the Editing Toolbar plugin from hiding its bar when you switch to another window |
+
+### Sidebars
+
+| Tweak | What it does |
+|---|---|
+| File colors | Colors files and folders in the file explorer; right-click one and choose Set color |
+| Hide help button | Hides the question mark next to the settings gear |
+| Hide backlinks tab, Hide properties tabs, Hide outgoing links tab | Hide these tab icons, each with its own switch |
+
+File colors can also follow rules, by tag, folder or file, such as `#moc = teal; projects/ = #d8cc96`.
+
+### Status bar
+
+| Tweak | What it does |
+|---|---|
+| Font size button | Changes the font size from the status bar |
+| Zoom button | Zooms the current tab: a note, a PDF, a picture or another file |
+| Word count details on hover | Shows words, characters, lines, paragraphs, figures and links when you point at the word count |
+| Git menu | Opens a menu when you click the Git plugin's branch name: commit, sync, pull, push, branches, history |
+| Status bar on Android | Shows the status bar on Android, where Obsidian hides it |
+| Hide backlinks count, Hide properties count, Hide sync icon, Hide Editing Toolbar button, Hide Git status icon | Hide these items, each with its own switch |
+
+Outside notes, Ctrl + wheel zooms too, and a picture larger than its tab can be dragged.
+
+### PDF
+
+| Tweak | What it does |
+|---|---|
+| Viewport marker in PDF thumbnails | Marks on the thumbnails the part of the page you are looking at |
+
+## The settings page
+
+Each tweak has a one-line summary. Hold the pointer on the info button beside it for the full explanation.
+
+Some tweaks need another plugin, or one of Obsidian's core plugins. The info button lists it under Requires, with a green check if you have it and a red x if you do not. Without it, the tweak is grayed out and cannot be switched on. One listed under Optional is needed only for some file types: Zoom, for example, needs the Docxer plugin only for docx files.
+
+## Keyboard shortcuts
+
+These commands are in the command palette, so each can get a hotkey: Toggle paragraph numbers, Increase, Decrease and Reset font size, Zoom in, Zoom out, Reset zoom and Fit to page.
 
 ## Install
 
 1. Copy `main.js` and `manifest.json` into `<vault>/.obsidian/plugins/obsidian-interface-tweaks/`.
 2. In Obsidian, open Settings > Community plugins and enable Interface Tweaks.
 
-The plugin has no build step: `main.js` is the source. Settings are saved by Obsidian in `data.json` next to it, which this repository does not track.
+The plugin has no build step: `main.js` is the source. Its header comment and the comment above each class explain how each tweak works. Settings are saved by Obsidian in `data.json` next to it, which this repository does not track.
 
 ## Where it is developed
 
