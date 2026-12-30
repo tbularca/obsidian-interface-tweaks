@@ -201,9 +201,7 @@ The plugin is developed inside the vault, in `.obsidian/plugins/obsidian-interfa
 
 ## Credits
 
-The look of the settings pages is inspired by [Callout Studio](https://github.com/Callout-Studio/obsidian) by Niv Libovitch, released under the [BSD Zero Clause License (0BSD)](https://github.com/Callout-Studio/obsidian/blob/HEAD/LICENSE).
-
-The Romanian hyphenation patterns are by Adrian Rezus, from [hyph-utf8](https://github.com/hyphenation/tex-hyphen), with the diacritics folded to plain letters. The English ones are from Donald E. Knuth's [hyphen.tex](https://ctan.org/tex-archive/systems/knuth/dist/lib).
+The people and projects this plugin builds on are listed in [CREDITS.md](CREDITS.md).
 
 ## License
 
