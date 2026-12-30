@@ -1,11 +1,12 @@
 /* Interface Tweaks (2026-11-07): our own Obsidian tweaks in one plugin,
-   each with a toggle in Settings > Interface Tweaks, one tab per category.
+   each with a toggle in Settings > Interface Tweaks, one page per category,
+   with a live example on top where the tweaks can be shown at work.
    Merged from the reading-view-tweaks plugin (2026-11-06), the CSS snippets
    compact-math and text-width (2026-11-04..07) and the hide toggles.
 
    How a toggle works: every tweak that has CSS owns a <style> element, present
    in the page only while its toggle is on. Some tweaks also run code
-   (pdfViewportMarker, paragraphNumbers, wordCountDetails, keepEditingToolbar, fileColors). Turning a toggle off undoes its tweak at once; disabling
+   (pdfViewportMarker, paragraphNumbers, wordCountDetails, keepEditingToolbar, fileColors, sideFiguresFullRender). Turning a toggle off undoes its tweak at once; disabling
    the plugin undoes all. Tweaks with numbers (widths, margins) have sliders, shown under their toggle only while it is on; the
    CSS is rebuilt from the settings on every change.
 
@@ -40,6 +41,18 @@
    File colors (2026-12-26): rules by tag, folder or file color the names in
    the file explorer; details above class FileColors.
 
+   Side figures, hidden folders and files (here since 2026-12-30):
+   CSS_SIDE_FIGURES and CSS_HIDDEN_ROWS. A note with side figures is also
+   kept fully rendered; details above class FullyRenderedNotes.
+
+   Colors and lists (2026-12-30): a color in the settings is a color value
+   (above colorParts), picked in a window with a live preview; a list, such as
+   the color rules or the Romanian folders, is an array with one row per entry.
+
+   Notes left out (2026-12-30): notes chosen by file, folder, tag or property
+   are not justified, or not hyphenated; details above NO_JUSTIFY_KEY and
+   class NoteExclusions.
+
    Requirements (2026-12-01): a tweak that needs a plugin or a file lists it
    in `requires`; the settings tab marks each with a check or an x and
    grays the tweak out while one is missing (above GROUPS and
@@ -63,9 +76,8 @@
    of other notes" setting (Romanian, English or none). Skipped:
    headings, callout titles, code, math, external links, words with a capital
    after the first letter (acronyms), Kanban boards (their cards are too
-   narrow; CSS_ALIGN keeps them left-aligned too). MOC notes are
-   hyphenated like any other note; a style that sets CSS hyphens: none
-   keeps a note from breaking at a soft hyphen.
+   narrow; CSS_ALIGN keeps them left-aligned too), and the notes left out on
+   the page Not hyphenated.
    Changing a setting re-renders the open notes, so soft hyphens never linger.
 
    ## Hide selectors (Obsidian 1.15.0 app.js)
@@ -87,7 +99,8 @@
 
    Settings are read and written with loadData() / saveData(): the file
    data.json beside this one. The settings keys are the `key` fields of the
-   GROUPS table.
+   GROUPS table and disabledCommands (PluginCommands). Earlier versions of
+   the settings are in settings-backups.json (SettingsBackups).
 
    There is no node on this machine. `gjs main.js` parses the whole file
    before running it: a SyntaxError means broken code, while
@@ -100,7 +113,7 @@
    the end of "description", and starts its message with it (2026-12-02): the minor number when the commit adds or changes a feature
    (3.0.0 -> 3.1.0), only the patch number when it holds fixes alone
    (3.1.0 -> 3.1.1). */
-const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, TFolder, Notice, debounce, setIcon, Modal, SearchComponent, setTooltip, editorInfoField, loadPrism, Platform, getAllTags } = require("obsidian");
+const { Plugin, PluginSettingTab, Setting, MarkdownView, TFile, TFolder, Notice, debounce, setIcon, Modal, setTooltip, editorInfoField, loadPrism, Platform, getAllTags, Component, MarkdownRenderer, SettingGroup, AbstractInputSuggest, getLinkpath } = require("obsidian");
 // CodeMirror 6, the editor's own copy: Obsidian 1.15.1 resolves these names for plugins (app.js module map)
 const { ViewPlugin, Decoration } = require("@codemirror/view");
 const { StateEffect, RangeSetBuilder } = require("@codemirror/state");
@@ -120,10 +133,8 @@ const syntaxTree = (() => {
 const CODE_FENCE = /^\s*(```|~~~)/; // inside a code block, # and --- are code, not structure
 // ---- end shared: code-fence ----
 
-// ---- shared: hide ----
 // CSS builder of a hide toggle: the rule that hides whatever the selector matches
 const hide = (selector) => () => `${selector} { display: none !important; }`;
-// ---- end shared: hide ----
 
 // ---- shared: requirements ----
 /* Requirements (2026-12-01): a tweak that needs something outside
@@ -261,9 +272,10 @@ function isUsableEditor(cm) {
 // ---- shared: note-flags ----
 /* Per-note on/off flags kept across restarts (2026-12-02): the paths
    of the notes that have a flag, saved in data.json under
-   settings[NOTE_STATE_KEY][name]. They are not settings, so "Reset all"
-   keeps them (TweaksSettingTab.resetAll). A renamed note keeps its flag,
-   a deleted one loses it. NOTE_STATE_KEY is in the settings-tab block, which keeps it on a reset. */
+   settings[NOTE_STATE_KEY][name]. They are not settings: a reset,
+   an import and a restore keep them (replaceSettings in the plugin-settings
+   block), and no backup or export has them. A renamed note keeps its flag,
+   a deleted one loses it. NOTE_STATE_KEY is in the settings-tab block. */
 class NoteFlags {
   // name: the list's key under NOTE_STATE_KEY; onRename: called when a flagged note was renamed
   constructor(plugin, name, onRename) {
@@ -320,6 +332,8 @@ class NoteFlags {
    the tooltip keeps the size Obsidian placed it by. Inline styles, so it
    needs no tweak's CSS to be on. Always on: only body's own children are
    watched (not its subtree, which would see every change in the app).
+   Settings opens in a window of its own, with its own body, which watch()
+   adds (2026-12-30).
    A tooltip already rebuilt has no text left to rebuild (styleTooltip),
    so a second observer of this class leaves it alone. */
 const STYLED_TOOLTIP_CLASS = "interface-tweaks-styled-tooltip";
@@ -329,18 +343,24 @@ class StyledTooltips {
     this.tooltipEl = null; // the styled tooltip being watched for new text
     this.bodyObserver = new MutationObserver((mutations) => this.onBodyChange(mutations));
     this.tooltipObserver = new MutationObserver(() => this.styleTooltip(this.tooltipEl));
-    this.bodyObserver.observe(document.body, { childList: true });
+    this.watch(document);
     plugin.register(() => {
       this.bodyObserver.disconnect();
       this.tooltipObserver.disconnect();
     });
   }
 
+  /* Watch a window's document too. Asked for again, it changes nothing (MDN,
+     MutationObserver.observe), and a closed window is not kept alive. */
+  watch(doc) {
+    this.bodyObserver.observe(doc.body, { childList: true });
+  }
+
   // A styled tooltip was added: style it and watch it for new text while it shows
   onBodyChange(mutations) {
     for (const mutation of mutations) {
       for (const node of mutation.addedNodes) {
-        if (!(node instanceof HTMLElement) || !node.classList.contains(STYLED_TOOLTIP_CLASS)) continue;
+        if (!node.instanceOf(HTMLElement) || !node.classList.contains(STYLED_TOOLTIP_CLASS)) continue;
         this.tooltipObserver.disconnect();
         this.tooltipEl = node;
         this.styleTooltip(node);
@@ -378,28 +398,161 @@ class StyledTooltips {
 }
 // ---- end shared: styled-tooltips ----
 
-// ---- shared: settings-tab ----
-/* The settings framework (2026-12-02): a tab row of groups,
-   info buttons, the reset-all modal, requirement lines. Defined outside this
-   block: GROUPS (its settings), ITEMS and DEFAULTS (built from GROUPS)
-   and RESET_ALL_TEXT (the warning in the reset-all modal); the tab reads
-   plugin.settings, plugin.save() and plugin.manifest.name. */
+// ---- shared: color-value ----
+/* A color in the settings (2026-12-30). A color value is:
+   - a string: any CSS color, or the name of one of the plugin's presets
+     (id -> { name, css }); the same in light and dark mode, at full strength;
+   - or { base, light, dark, strength }: base as above; light and dark, both
+     optional, replace it in that mode; strength, a whole percent, mixes the
+     color with transparent.
+   No value, or one with an invalid part, means the default color. */
+const COLOR_FULL_STRENGTH = 100; // %
 
-/* GROUPS: every tweak, grouped as in the settings tab. The settings tab, the
+/* Whether the text is one CSS color. CSS.supports closes an open "rgb(" or
+   comment by itself; in a style sheet it would swallow the rules after it.
+   It also accepts nearly anything beside a var(), so only the characters of
+   a color pass, and no address: the text can come from an imported file. */
+function isCssColor(text) {
+  const isClosed = text.split("(").length === text.split(")").length && !text.includes("/*");
+  const isPlain = /^[\p{L}\w\s#%.,()+*/-]+$/u.test(text) && !/url\(/i.test(text);
+  return isClosed && isPlain && CSS.supports("color", text);
+}
+
+// A color value as { base, light, dark, strength }, all four filled in; null when there is none or it is invalid
+function colorParts(value, presets = {}) {
+  const { base, light, dark, strength } = typeof value === "string" ? { base: value } : (value ?? {});
+  const [baseText, lightText, darkText] = [base, light ?? base, dark ?? base].map((color) =>
+    typeof color === "string" ? color.trim() : ""
+  );
+  const isColor = (text) => Object.hasOwn(presets, text) || isCssColor(text);
+  if (![baseText, lightText, darkText].every(isColor)) return null;
+  const percent = strength ?? COLOR_FULL_STRENGTH;
+  if (!Number.isInteger(percent) || percent < 0 || percent > COLOR_FULL_STRENGTH) return null;
+  return { base: baseText, light: lightText, dark: darkText, strength: percent };
+}
+
+// The parts as the shortest color value: a plain string when only one color is set
+function shortColorValue({ base, light, dark, strength }) {
+  // A base neither mode uses says nothing: the light color takes its place
+  const usedBase = base === light || base === dark ? base : light;
+  const value = { base: usedBase };
+  if (light !== usedBase) value.light = light;
+  if (dark !== usedBase) value.dark = dark;
+  if (strength !== COLOR_FULL_STRENGTH) value.strength = strength;
+  return Object.keys(value).length === 1 ? usedBase : value;
+}
+
+/* A color value as one CSS color, which follows light and dark mode by
+   itself: light-dark() reads the color-scheme that .theme-light and
+   .theme-dark set (1.16.2 app.css). null: no value, use the default. */
+function colorCss(value, presets = {}) {
+  const parts = colorParts(value, presets);
+  if (parts === null) return null;
+  const cssOf = (text) => (Object.hasOwn(presets, text) ? presets[text].css : text);
+  const light = cssOf(parts.light);
+  const dark = cssOf(parts.dark);
+  const color = light === dark ? light : `light-dark(${light}, ${dark})`;
+  if (parts.strength === COLOR_FULL_STRENGTH) return color;
+  return `color-mix(in srgb, ${color} ${parts.strength}%, transparent)`;
+}
+
+/* The numbers behind a CSS color, for a canvas or WebGL, which know neither
+   variables nor modes: { hex: "#rrggbb", alpha: 0 to 1 }, as the color looks
+   inside el now; null when a variable in it is missing, or el is in no
+   window. It costs a style calculation: keep the result until "css-change".
+   Relative color syntax makes the browser answer in one form, color(srgb ...);
+   background-color, because it is not inherited, so a missing variable gives
+   no color instead of the parent's. */
+const RESOLVED_COLOR = /^color\(srgb (\S+) (\S+) (\S+?)(?: \/ (\S+))?\)$/;
+
+function resolveCssColor(el, css) {
+  const probeEl = el.createSpan();
+  probeEl.style.display = "none";
+  probeEl.style.backgroundColor = `rgb(from ${css} r g b / alpha)`;
+  const match = RESOLVED_COLOR.exec(el.win.getComputedStyle(probeEl).backgroundColor);
+  probeEl.remove();
+  if (match === null) return null;
+  // A wide-gamut color can lie outside 0 to 1
+  const toByte = (level) => Math.round(Math.min(Math.max(Number(level), 0), 1) * 255);
+  const bytes = match.slice(1, 4).map(toByte);
+  return {
+    hex: `#${bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("")}`,
+    alpha: match[4] === undefined ? 1 : Number(match[4]),
+  };
+}
+// ---- end shared: color-value ----
+
+// ---- shared: settings-tab ----
+/* The settings framework (2026-12-02; pages and boxes 2026-12-30): a
+   page per group with an example on top, info buttons, the reset-all modal,
+   requirement lines; since the same day also reset arrows only where there
+   is something to reset, a page for the commands, export, import and
+   earlier versions of the settings, and links to GitHub.
+   Defined outside this block: GROUPS (its settings), ITEMS and DEFAULTS
+   (built from GROUPS), GROUPS_HEADING (the title above the groups on the
+   first page), RESET_ALL_TEXT (what the reset-all window says) and REPO_URL
+   (the repository on GitHub, without a slash at the end); the tab reads plugin.settings,
+   plugin.manifest, plugin.backups, plugin.pluginCommands and calls
+   plugin.save() and plugin.replaceSettings(). */
+
+/* GROUPS: every tweak, grouped as in the settings. The settings pages, the
    defaults and the <style> elements are all built from this table, so a new
    tweak is one new item there (plus its CSS builder or its code).
 
+   A group: name, desc (one line under its name on the first page), items
+   and, where the settings can be shown at work, preview: the example at the
+   top of its page (SettingsPreview). A preview:
+   - draw: a function (plugin, sampleEl) that fills sampleEl and returns
+     { refresh, release, shrink }, all optional. refresh brings the sample
+     in line with the settings; release frees what the sample holds outside
+     its elements; shrink(share) is for `stays`. draw runs before the page is in
+     the window, so sizes and
+     computed colors are read in refresh, which runs right after;
+   - isShown: a function (plugin), false while there is nothing to show;
+     without it the example always shows;
+   - stays: true keeps it in view while the settings under it are scrolled,
+     in a small version that shrink lays out (keepInView), for a page
+     longer than the window.
+
    An item:
    - key: its name in the settings (data.json);
-   - name, desc: the texts of its row in the settings tab;
+   - name, desc: the texts of its row in the settings;
    - type: "dropdown" for a choice from `options` (value: label); without a
      type the item is an on/off toggle;
    - default: the dropdown's starting option; for a toggle, `false` starts it
      off (a toggle without `default` starts on);
+   - heading: the title above the item's box, one to three words in sentence
+     case. It names the subject of that box and of the ones after it, up to
+     the next heading, and is not the name of the first row. An item with a
+     heading starts a new box;
+   - endsExample: true on an item with a heading, when its settings and the ones
+     under it change nothing in the example above: it leaves there (`stays`);
    - css: a function (settings) => CSS text, in the page while the item is on;
-   - sliders, texts: numbers and text fields shown under the toggle while it
-     is on, each with its own key, name and default (a slider also unit, min,
-     max, step; a text field also desc). */
+   - sliders, dropdowns, colors, lists: settings shown under the toggle
+     while it is on, each with its own key, name and default, and optional
+     short and desc like an item's. A slider also has unit, min, max, step; a
+     dropdown options.
+
+   A color: a swatch that opens ColorWindow. Its value is a color value
+   (colorParts). default: what is saved without a choice, usually nothing;
+   defaultColor: the color value used then. part: the setting is an object of
+   color values and this is the one under that name (key.part), there only
+   while it is not on its default. presets, hasStrength, title: as in
+   ColorWindow; drawPreview: as there, called with (boxEl, plugin).
+
+   A list: an array, with a row to add an entry and a box with the entries,
+   which can be dragged and deleted. It has
+   - clean: a function (text, plugin) that gives the entry's text as saved,
+     "" when there is nothing usable in it;
+   - choices: a function (plugin), the texts offered while typing;
+   - placeholder, addText (the reason shown for an empty field), emptyText
+     (shown in an empty list);
+   - for entries that are more than their text: textOf(entry); idOf(text),
+     equal for texts that mean the same; add(text, plugin), which saves the
+     new entry itself; describe(entry, plugin), a line under its name;
+     drawEntry(row, entry, replace, plugin), controls on its row, where
+     replace(changed) saves the entry changed; fullText(entry), all of the
+     entry in words, where a change of the settings is listed. */
 
 const MET_MARK = "✓"; // check mark
 const MISSING_MARK = "✗"; // ballot x
@@ -407,49 +560,100 @@ const MISSING_MARK = "✗"; // ballot x
 // Key of the per-note flags in data.json (NoteFlags): not settings, so Reset all keeps them
 const NOTE_STATE_KEY = "noteState";
 
-// The sliders, text fields and dropdowns shown under an item's toggle
-const subSettings = (item) => [...(item.sliders || []), ...(item.texts || []), ...(item.dropdowns || [])];
+// The settings shown under an item's toggle
+const subSettings = (item) => [
+  ...(item.dropdowns || []),
+  ...(item.sliders || []),
+  ...(item.colors || []),
+  ...(item.lists || []),
+];
 
-const SUB_SETTING_INDENT = "2em"; // sliders, text fields and dropdowns sit indented under their toggle
-const SUB_SETTING_BAR = "3px solid var(--interactive-accent)"; // left edge that ties a sub-setting to its toggle
-const TEXT_INPUT_WIDTH = "22em";
+/* A default as a new value: an array or object from DEFAULTS itself would be
+   shared with the settings, and a change to one would change the other */
+const freshDefault = (value) => structuredClone(value);
+
+// The color value saved for a color setting (see GROUPS); null while it is on its default
+function savedColor(settings, { key, part, default: savedDefault }) {
+  const saved = part === undefined ? settings[key] : settings[key]?.[part];
+  return saved === undefined || saved === savedDefault ? null : saved;
+}
+
+// What to save under the color setting's key once its color is value; null: back to the default
+function settingWithColor(settings, { key, part, default: savedDefault }, value) {
+  if (part === undefined) return value ?? freshDefault(savedDefault);
+  const colors = { ...settings[key] };
+  if (value === null) delete colors[part];
+  else colors[part] = value;
+  return Object.keys(colors).length > 0 ? colors : undefined; // undefined: the key is left out of data.json
+}
+
+// The operations on a list setting; each gives a new array, since code that follows a list compares arrays
+const listWithout = (entries, index) => entries.toSpliced(index, 1);
+const listReplaced = (entries, index, entry) => entries.with(index, entry);
+const listMoved = (entries, from, to) => entries.toSpliced(from, 1).toSpliced(to, 0, entries[from]);
+
+const listTextOf = (list, entry) => (list.textOf ? list.textOf(entry) : entry);
+
+// Why a cleaned text cannot become an entry of the list, or null when it can
+function listRefusal(list, entries, text) {
+  if (text === "") return list.addText;
+  const idOf = list.idOf ?? ((entryText) => entryText);
+  const isListed = entries.some((entry) => idOf(listTextOf(list, entry)) === idOf(text));
+  return isListed ? `${text} is already in the list.` : null;
+}
+
+const LIST_INPUT_WIDTH = "12em"; // a wider one wraps the row when it shows an error, limited to half the box (1.16.2 app.css)
 const RESET_ICON = "lucide-rotate-ccw";
 const MISSING_PLUGIN_OPACITY = "0.5"; // a row with a missing requirement
-
-const TAB_GAP = "6px"; // space between the tab buttons
-const TAB_BAR_MARGIN = "12px"; // space under the search bar and under the tab bar
-const ACTIVE_TAB_CLASS = "mod-cta"; // Obsidian's accent button (1.15.1 app.css)
 const INFO_ICON = "info"; // the button whose tooltip holds a setting's full explanation (Lucide, in Obsidian 1.15.1)
 const INFO_TOOLTIP_DELAY_MS = 500; // hover time before that tooltip shows (2026-12-02)
 const WIDE_TOOLTIP_CLASS = "mod-wide"; // Obsidian's wider tooltip, 400 px (1.15.1 app.css: .tooltip.mod-wide)
 const WARNING_BUTTON_CLASS = "mod-warning"; // Obsidian's red button (1.15.1 app.css: button.mod-warning)
 const SLIDER_SAVE_DELAY_MS = 300; // a dragged slider is saved once it rests this long (saveSliderSoon)
+const CSS_UNIT = /^(?:px|r?em|%)$/; // written right after the number; any other unit is a word
 
-/* The confirmation asked after a click on "Reset all settings" (2026-12-01: a red button, checked after the press). An Obsidian Modal, not
-   window.confirm(), so it looks like the rest of the app. onConfirm runs only
-   on the red button; Cancel, Esc or a click outside close it with no change. */
-class ResetAllModal extends Modal {
-  // pluginName: shown in the title (the plugin's manifest name)
-  constructor(app, pluginName, onConfirm) {
-    super(app);
-    this.pluginName = pluginName;
-    this.onConfirm = onConfirm;
+// A slider's value with its unit: "28px", "6 letters"
+const sliderText = ({ unit }, value) => `${value}${CSS_UNIT.test(unit) ? "" : " "}${unit}`;
+
+/* A color input on a row. Obsidian's component reports a color only once
+   the picker closes ("change", 1.15.1 app.js); the element's own "input"
+   event reports it while it is dragged (MDN: input type="color"). */
+function addLiveColorPicker(row, color, onPick) {
+  row.addColorPicker((picker) => picker.setValue(color).onChange(onPick));
+  const inputEl = row.controlEl.querySelector('input[type="color"]');
+  inputEl?.addEventListener("input", () => onPick(inputEl.value));
+}
+
+/* The choices of a list's text field, shown under it while it is typed in
+   (AbstractInputSuggest, public API). A click on one, or Enter, adds it. */
+class ListSuggest extends AbstractInputSuggest {
+  // getChoices(): the texts to offer; onPick(text): one was chosen
+  constructor(app, inputEl, getChoices, onPick) {
+    super(app, inputEl);
+    this.getChoices = getChoices;
+    this.onPick = onPick;
+    this.choices = null; // collected at the first letter, and anew after the field was left
+    inputEl.addEventListener("blur", () => (this.choices = null));
   }
 
-  onOpen() {
-    this.titleEl.setText(`Reset all ${this.pluginName} settings?`);
-    this.contentEl.createEl("p", { text: RESET_ALL_TEXT }); // each plugin's own warning
-    const buttons = this.contentEl.createDiv({ cls: "modal-button-container" }); // Obsidian's modal button row
-    buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.close());
-    const confirmButton = buttons.createEl("button", { text: "Reset all", cls: WARNING_BUTTON_CLASS });
-    confirmButton.addEventListener("click", async () => {
-      this.close();
-      await this.onConfirm();
-    });
+  // The choices with the typed text in them, those that start with it first
+  getSuggestions(query) {
+    const typed = query.trim().toLowerCase();
+    const positionOf = (choice) => choice.toLowerCase().indexOf(typed);
+    this.choices ??= this.getChoices();
+    const matching = this.choices.filter((choice) => positionOf(choice) >= 0);
+    return matching.sort((first, second) => positionOf(first) - positionOf(second) || first.localeCompare(second));
   }
 
-  onClose() {
-    this.contentEl.empty();
+  renderSuggestion(choice, el) {
+    el.setText(choice);
+  }
+
+  selectSuggestion(choice) {
+    this.choices = null; // the one picked may be no choice any more
+    this.setValue(choice);
+    this.close();
+    this.onPick(choice);
   }
 }
 
@@ -457,148 +661,804 @@ class ResetAllModal extends Modal {
    (what it does, then titled blocks, "" between blocks); "" for none */
 const descText = (desc) => (Array.isArray(desc) ? desc.join("\n") : desc || "");
 
-// Whether a search finds this item: its group, name, description or a sub-setting's name
-function itemMatches(group, item, query) {
-  const texts = [group.name, item.name, item.short || "", descText(item.desc), ...subSettings(item).map((sub) => sub.name)];
-  return texts.some((text) => text.toLowerCase().includes(query));
+// The one line of explanation a row shows: its summary, else the explanation's first line
+const shortText = (short, desc) => short ?? descText(desc).split("\n")[0];
+
+// Turn an Obsidian settings box (.setting-items, 1.16.2 app.css) into the box of an example: an outline, no fill
+function outlinePreviewBox(boxEl) {
+  boxEl.style.backgroundColor = "transparent";
+  boxEl.style.border = "1px solid var(--background-modifier-border)";
 }
 
-/* The plugin's tab in Settings, drawn from GROUPS (2026-11-22:
-   one tab per group, so each page stays short). At the top, always shown
-   (2026-12-01): a search field over every group and a red "Reset all
-   settings" button. Under it the body (bodyEl): with an empty search, a bar
-   with one button per group, then the open group's items; with a search, the
-   matching items of every group under their group's heading. A row per item,
-   and under an item that is on, a row per dropdown, text field and slider,
-   each with a reset button. The open tab and the search text are remembered
-   while Obsidian runs (activeGroup, query), not saved. Typing redraws only
-   the body, so the search field keeps the focus. 2026-12-02: the
-   tabs stand in one row (addTabBar); every row
-   shows a one-line summary, and its info button the full explanation on
-   hover (describeRow). */
+// Room for the settings under an example that stays in view, about two rows; with less, it scrolls away
+const ROOM_UNDER_EXAMPLE_PX = 240;
+const SMALL_EXAMPLE_PADDING_PX = 8; // inside the box of a small example
+const SMALL_EXAMPLE_ZOOM = 0.88; // of a small example that has no sizes of its own (2026-12-30: a bit smaller)
+const PAGE_END_PX = 40; // this near its end, a page counts as scrolled to the last settings
+const SMALL_EXAMPLE_GAP_PX = 4; // between the title bar and that box, where the heading was
+const EXAMPLE_GLIDE_MS = 90; // in this time an example covers about two thirds of the way to its new size
+const EXAMPLE_FRAME_MAX_MS = 40; // a late frame counts as this long, so the glide does not jump
+const EXAMPLE_GLIDE_END = 0.004; // of the whole way: this near, it is there
+const STAYING_EXAMPLE = "data-staying-example"; // on the box of every example of the page that stays
+
+const EXAMPLE_ROOM = "data-example-room"; // on the empty element at the end of a page (addRoom)
+const EXAMPLE_END = "data-example-end"; // on the first box of settings that change nothing in the example above
+
+// Mark the box of a row as such; the row can be drawn before it is in its box
+function markExampleEnd(row) {
+  const mark = () => row.settingEl.closest(".setting-group")?.setAttribute(EXAMPLE_END, "");
+  mark();
+  Promise.resolve().then(mark);
+}
+
+// A size on its way from full (share 0) to small (share 1)
+const sizeBetween = (full, small, share) => full + (small - full) * share;
+
+/* Keep an example's box in view, right under the page's title bar, which
+   Obsidian holds at the top the same way (.setting-page-titlebar, 1.16.2
+   app.css), and make it smaller while the page is scrolled (2026-12-30: big at the top, then gradually the small version, which
+   stays). It loses as many px as the page has moved, and its margin takes
+   them over: the rows under it keep their places on the page, and none is
+   covered before the example has its small size. In a low window it keeps
+   its size and scrolls away with the rest.
+
+   One step of a mouse wheel moves the page by a large part of that way, so
+   the example glides to its new size over a few frames. Until it is there
+   its margin still makes up for its height. With reduced motion it has the
+   new size at once.
+
+   On a page with several examples, the next one pushes this one out under
+   the title bar and takes its place, so the one in view is the one of the
+   settings under it. Settings that change nothing in it send it away as they
+   reach it (2026-12-30; `endsExample` in GROUPS): it glides out, and comes back
+   when they have gone down again.
+
+   A page that ends before its last example has its small size gets the
+   missing room at its end, or the example would stop half way.
+
+   shrinkSample(share) lays the sample out between its full size (0) and its
+   small one (1); its height has to follow the share evenly. Called once the
+   page is in the window; returns { update, release }: update after the
+   sample changed, release undoes it all. */
+function keepInView(rowEl, shrinkSample) {
+  const groupEl = rowEl.closest(".setting-group");
+  const itemEl = rowEl.closest(".setting-item");
+  const pageEl = rowEl.closest(".vertical-tab-content"); // the part that scrolls
+  if (!groupEl || !itemEl || !pageEl) return { update: () => {}, release: () => {} };
+  const titleBarEl = pageEl.querySelector(".setting-page-titlebar");
+  const headingEl = groupEl.querySelector(":scope > .setting-item-heading");
+  const { win } = groupEl;
+  const heightOf = (el) => el.getBoundingClientRect().height;
+
+  let share = null; // as laid out now
+  let sizes = null; // set by measure
+  let gone = 0; // how far it is out at settings that change nothing in it: 0 in its place, 1 out of view
+  groupEl.setAttribute(STAYING_EXAMPLE, "");
+  // One for all examples of the page. It stays when they are released: the page
+  // may only be drawn again in its place
+  const roomEl = pageEl.querySelector(`[${EXAMPLE_ROOM}]`) ?? pageEl.createDiv({ attr: { [EXAMPLE_ROOM]: "" } });
+
+  /* What ends this example: the next one that stays, or the settings that
+     change nothing in it. top: where it is now, in px from the top of the page's view */
+  const nextEnd = () => {
+    const boxEls = [...pageEl.querySelectorAll(`[${STAYING_EXAMPLE}], [${EXAMPLE_END}]`)].filter((el) => heightOf(el) > 0);
+    const nextEl = boxEls[boxEls.indexOf(groupEl) + 1];
+    if (!nextEl) return { top: Infinity, isExample: false };
+    const top = nextEl.getBoundingClientRect().top - pageEl.getBoundingClientRect().top;
+    return { top, isExample: nextEl.hasAttribute(STAYING_EXAMPLE) };
+  };
+  const isLastExample = () => [...pageEl.querySelectorAll(`[${STAYING_EXAMPLE}]`)].at(-1) === groupEl;
+  const setShare = (newShare) => {
+    if (newShare === share) return;
+    share = newShare;
+    const isFull = share === 0;
+    itemEl.style.padding = isFull ? "" : `${sizeBetween(sizes.padding, SMALL_EXAMPLE_PADDING_PX, share)}px`;
+    if (headingEl) {
+      Object.assign(headingEl.style, {
+        height: isFull ? "" : `${sizeBetween(sizes.heading, 0, share)}px`,
+        minHeight: isFull ? "" : "0",
+        marginBottom: isFull ? "" : `${sizeBetween(sizes.headingGap, SMALL_EXAMPLE_GAP_PX, share)}px`,
+        overflow: isFull ? "" : "hidden",
+        opacity: isFull ? "" : String(Math.max(0, 1 - 2 * share)), // gone before its box cuts the letters
+      });
+    }
+    shrinkSample(share);
+  };
+
+  // ms: the time since the last step of a glide; without it, straight to the
+  // size for this place on the page
+  const place = (ms = Infinity) => {
+    // A value on its way to a goal, after this step; exactly the goal once it is near
+    const glided = (value, goal) => {
+      const left = (goal - value) * Math.exp(-ms / EXAMPLE_GLIDE_MS);
+      return Math.abs(left) < EXAMPLE_GLIDE_END ? goal : goal - left;
+    };
+    const { top, start, way, full, gap } = sizes;
+    const small = full - way;
+    const hasRoom = pageEl.clientHeight - top - small >= ROOM_UNDER_EXAMPLE_PX;
+    const goal = hasRoom && way > 0 ? Math.min(1, Math.max(0, (pageEl.scrollTop - start) / way)) : 0;
+    const newShare = glided(share, goal);
+    // Too much room first: with too little for a moment, a page near its end is
+    // scrolled back by the browser
+    if (newShare !== share) groupEl.style.marginBottom = `${full + gap}px`;
+    setShare(newShare);
+    sizes.height = heightOf(groupEl);
+    /* The next box's margin joins this one, so its size is added to what the
+       example gave up. Set before the page's length is read below */
+    groupEl.style.marginBottom = share > 0 ? `${full - sizes.height + gap}px` : "";
+    const next = nextEnd();
+    const overlap = hasRoom ? Math.max(0, top + sizes.height - next.top) : 0;
+    // The last settings of a page cannot come up to the example: they count as
+    // reached at the page's end
+    const scrollLeft = pageEl.scrollHeight - pageEl.clientHeight - pageEl.scrollTop;
+    const isAtLast = next.top < Infinity && scrollLeft <= PAGE_END_PX && pageEl.scrollTop > start && share === goal;
+    const goneGoal = !next.isExample && hasRoom && (overlap > 0 || isAtLast) ? 1 : 0;
+    gone = glided(gone, goneGoal);
+    const pushed = next.isExample ? overlap : gone * sizes.height; // px it is moved up
+    Object.assign(groupEl.style, {
+      position: hasRoom ? "sticky" : "",
+      top: hasRoom ? `${top - pushed}px` : "",
+      // What is above the title bar's lower edge is cut off; its shadow, under it, is not
+      clipPath: pushed > 0 ? `inset(${pushed}px 0 calc(-1 * var(--size-4-4)))` : "",
+      visibility: pushed >= sizes.height ? "hidden" : "",
+      zIndex: hasRoom ? "1" : "", // over the rows that pass under it
+      backgroundColor: hasRoom ? "var(--settings-background)" : "",
+      boxShadow: hasRoom ? "0 var(--size-4-2) var(--size-4-2) 0 var(--settings-background)" : "",
+    });
+    // A row reached with the keyboard stops under the example that is in view
+    // now, not behind it
+    const isInView = pageEl.scrollTop >= start && pushed < sizes.height;
+    if (isInView) pageEl.style.scrollPaddingTop = hasRoom ? `${top + small}px` : "";
+    return share === goal && gone === goneGoal;
+  };
+
+  // Only for the last example, and not on a page that ends before the example
+  // reaches the title bar
+  const addRoom = () => {
+    if (!isLastExample()) return;
+    const { start, way, top, full } = sizes;
+    const scrollMax = pageEl.scrollHeight - roomEl.offsetHeight - pageEl.clientHeight;
+    const missing = Math.ceil(start + way - scrollMax);
+    const stays = pageEl.clientHeight - top - (full - way) >= ROOM_UNDER_EXAMPLE_PX;
+    const isNeeded = stays && missing > 0 && scrollMax > start;
+    // Never less than the page is scrolled into now: while a page is drawn
+    // again, its last example can still be missing
+    const room = Math.max(isNeeded ? missing : 0, Math.ceil(pageEl.scrollTop - scrollMax));
+    roomEl.style.height = room > 0 ? `${room}px` : "";
+  };
+
+  // Lay the example out at both ends to learn its two heights
+  const measure = () => {
+    share = null;
+    setShare(0);
+    Object.assign(groupEl.style, { position: "", marginBottom: "" });
+    const top = titleBarEl?.offsetHeight ?? 0;
+    const full = heightOf(groupEl);
+    const nextEl = groupEl.nextElementSibling;
+    sizes = {
+      top,
+      full,
+      gap: nextEl ? parseFloat(win.getComputedStyle(nextEl).marginTop) || 0 : 0,
+      padding: parseFloat(win.getComputedStyle(itemEl).paddingTop) || 0,
+      heading: headingEl?.offsetHeight ?? 0,
+      headingGap: headingEl ? parseFloat(win.getComputedStyle(headingEl).marginBottom) || 0 : 0,
+      // How far the page is scrolled when the example reaches the title bar
+      start: groupEl.getBoundingClientRect().top - pageEl.getBoundingClientRect().top + pageEl.scrollTop - top,
+      pageWidth: pageEl.clientWidth,
+      pageHeight: pageEl.clientHeight,
+    };
+    // Room for the page to stay as tall as it was, or a page scrolled to its
+    // end would move
+    groupEl.style.marginBottom = `${full}px`;
+    setShare(1);
+    sizes.way = full - heightOf(groupEl);
+    place();
+    addRoom(); // after place: only now is the page as long as it stays
+    sizes.pageLength = pageEl.scrollHeight;
+  };
+
+  /* Measured again only if the window, the sample or the length of the page
+     is not as it was left. The length changes with the rows a toggle shows or
+     hides, also with those above the example */
+  const isAsMeasured = () =>
+    pageEl.clientWidth === sizes.pageWidth &&
+    pageEl.clientHeight === sizes.pageHeight &&
+    Math.abs(pageEl.scrollHeight - sizes.pageLength) <= 1 &&
+    Math.abs(heightOf(groupEl) - sizes.height) < 1;
+
+  let frame = null; // of the glide, asked for
+  let lastTime = null; // of its last frame; null while it rests
+  const glide = (time) => {
+    frame = null;
+    if (!isAsMeasured()) {
+      measure();
+      lastTime = null;
+      return;
+    }
+    const FIRST_FRAME_MS = 16;
+    const isThere = place(lastTime === null ? FIRST_FRAME_MS : Math.min(EXAMPLE_FRAME_MAX_MS, time - lastTime));
+    lastTime = isThere ? null : time;
+    if (!isThere) askFrame();
+  };
+  const askFrame = () => {
+    frame ??= win.requestAnimationFrame(glide);
+  };
+  // On a scroll, a new size or a changed sample
+  const update = () => {
+    if (!isAsMeasured()) measure();
+    else if (win.matchMedia("(prefers-reduced-motion: reduce)").matches) place();
+    else askFrame();
+  };
+  const observer = new win.ResizeObserver(update);
+  measure();
+  observer.observe(pageEl);
+  observer.observe(groupEl);
+  pageEl.addEventListener("scroll", update, { passive: true });
+  const release = () => {
+    observer.disconnect();
+    if (frame !== null) win.cancelAnimationFrame(frame);
+    pageEl.removeEventListener("scroll", update);
+    setShare(0);
+    groupEl.removeAttribute(STAYING_EXAMPLE);
+    const cleared = ["position", "top", "clipPath", "visibility", "zIndex", "backgroundColor", "boxShadow", "marginBottom"];
+    for (const property of cleared) groupEl.style[property] = "";
+    pageEl.style.scrollPaddingTop = "";
+  };
+  return { update, release };
+}
+
+/* The example at the top of a group's page (2026-12-30): a sample
+   drawn with the plugin's own CSS and functions, so it shows what a change
+   does while a control is dragged. The page is not drawn again for that,
+   so the control keeps its focus.
+
+   Settings opens in a window of its own by default (Obsidian 1.16.2), and
+   Obsidian copies the main window's <style> elements there as they change.
+   It does so in a MutationObserver callback, a microtask; a refresh is a
+   microtask asked for after the change, so it runs once the copy is there. It
+   also runs in a covered window, which gets no animation frames. */
+class SettingsPreview {
+  // minHeight: px kept free until the sample is drawn, so a page drawn again does not jump
+  constructor(plugin, sample, rowEl, minHeight) {
+    this.plugin = plugin;
+    this.sample = sample;
+    this.isQueued = false; // a refresh is on its way
+    this.isReleased = false;
+    this.parts = {}; // what sample.draw returned
+    this.staying = null; // what keepInView returned
+    this.rowEl = rowEl;
+    rowEl.style.minHeight = ""; // from the last example in this row (release)
+    this.el = rowEl.createDiv();
+    Object.assign(this.el.style, { width: "100%", minWidth: "0", minHeight: `${minHeight}px` });
+    try {
+      this.parts = sample.draw(plugin, this.el) ?? {};
+    } catch (error) {
+      this.fail(error);
+    }
+    // The theme changed: a canvas has to be painted in the new colors
+    this.themeRef = plugin.app.workspace.on("css-change", () => this.refreshSoon());
+    this.refreshSoon();
+  }
+
+  // Between full (share 0) and small (1): the sample's own way, or all of it a
+  // little smaller
+  shrink(share) {
+    if (this.parts.shrink) this.parts.shrink(share);
+    else this.el.style.zoom = share === 0 ? "" : String(sizeBetween(1, SMALL_EXAMPLE_ZOOM, share));
+  }
+
+  // Refresh once, however many changes come in the same step
+  refreshSoon() {
+    if (this.isQueued || this.isReleased) return;
+    this.isQueued = true;
+    Promise.resolve().then(() => {
+      this.isQueued = false;
+      return this.refresh();
+    });
+  }
+
+  async refresh() {
+    if (this.isReleased) return;
+    try {
+      await this.parts.refresh?.();
+    } catch (error) {
+      this.fail(error);
+    }
+    if (this.isReleased) return; // the page was left while the sample was drawn
+    this.el.style.minHeight = "";
+    if (!this.sample.stays) return;
+    if (this.staying === null) this.staying = keepInView(this.el, (share) => this.shrink(share));
+    else this.staying.update();
+  }
+
+  // A sample that throws gives way to a line of text; the settings under it go on working
+  fail(error) {
+    if (this.isReleased) return;
+    console.error(`${this.plugin.manifest.name}: could not draw the example`, error);
+    this.releaseParts();
+    this.el.setText("The example could not be drawn.");
+  }
+
+  // Back to its full size and its place on the page
+  stopStaying() {
+    this.staying?.release();
+    this.staying = null;
+  }
+
+  releaseParts() {
+    const { release } = this.parts;
+    this.parts = {};
+    try {
+      release?.();
+    } catch (error) {
+      console.error(`${this.plugin.manifest.name}: could not release the example`, error);
+    }
+  }
+
+  release() {
+    if (this.isReleased) return;
+    this.isReleased = true;
+    this.plugin.app.workspace.offref(this.themeRef);
+    this.stopStaying();
+    this.releaseParts();
+    // The row stays as tall: Obsidian notes the page's scroll position after
+    // this, for the way back to the page
+    this.rowEl.style.minHeight = `${this.rowEl.offsetHeight}px`;
+    this.el.remove();
+  }
+}
+
+/* The plugin's tab in Settings, drawn from GROUPS (2026-12-30: "a lot
+   more professional"). The first page has a box with one row per group,
+   which shows how many of its tweaks are on and opens the group's own
+   page; then the page of the commands, the boxes that export, import,
+   restore and reset the settings, and the links to GitHub. On a group's page the rows
+   stand in boxes: a tweak with settings of its own (subSettings) has a box
+   where these show under its toggle while it is on, and a box more for the
+   entries of a list; the others share one. Above them, a group with a `preview` has its example
+   (SettingsPreview). The titles above the boxes are Obsidian's own group
+   headings (`heading`), hidden together with their box. A setting that is not on its default has a reset
+   arrow (addResetArrow). Every row shows a one-line summary,
+   and its info button the full explanation on hover (describeRow).
+
+   The pages are declared, not drawn by hand (getSettingDefinitions, public
+   API since Obsidian 1.13.0): Obsidian draws the boxes, the arrows, the
+   page titles and the back button, and its own settings search finds the
+   rows. Each row is filled by its `render`. update() draws the open page
+   again in place; refreshDomState() only shows or hides rows. */
 class TweaksSettingTab extends PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
-    this.activeGroup = 0; // index in GROUPS of the open tab
-    this.query = ""; // text in the search field
-    this.bodyEl = null; // everything under the top bar, redrawn by drawBody()
-    this.itemsEl = null; // where the setting rows go (the body)
     this.sliderSaveTimer = null; // pending save of a dragged slider (saveSliderSoon)
+    this.preview = null; // the SettingsPreview of the open page
+    this.previewHeights = new Map(); // sample -> px, its height when it was released last (drawPreview)
+    this.listInputs = new Map(); // a list's key -> the text field of its row, as drawn now
+    this.resetArrows = new Set(); // per arrow on the page, a function that shows or hides it (addResetArrow)
   }
 
   /* Obsidian calls hide() when the tab is left, the Settings window closes
      or the tab is removed (1.15.1 app.js: closeActiveTab and openTab call
-     tab.hide()): a slider save still waiting is done now, never lost */
+     tab.hide()): a slider save still waiting is done now, never lost. The
+     example and the arrows are released here too: Obsidian does not promise
+     to run a row's cleanup when the window itself goes (obsidian.d.ts, render). */
   hide() {
     this.flushSliderSave();
+    this.releasePreview();
+    this.resetArrows.clear();
+    super.hide();
   }
 
-  display() {
-    const { containerEl } = this;
-    containerEl.empty();
-    this.addTopBar();
-    this.bodyEl = containerEl.createDiv();
-    this.drawBody();
+  getSettingDefinitions() {
+    return [
+      { type: "group", id: "groups", heading: GROUPS_HEADING, items: GROUPS.map((group) => this.groupPage(group)) },
+      { type: "group", id: "commands", heading: "Commands", items: [this.commandsPage()] },
+      { type: "group", id: "files", heading: "Import and export", items: [this.exportRow(), this.importRow()] },
+      { type: "group", id: "reset", heading: "Restore and reset", items: [this.restoreRow(), this.resetAllRow()] },
+      { type: "group", id: "footer", items: [this.footerRow()] },
+    ];
   }
 
-  // Search field and reset button: built once per display(), never by drawBody()
-  addTopBar() {
-    const bar = this.containerEl.createDiv();
-    bar.style.display = "flex";
-    bar.style.alignItems = "center";
-    bar.style.gap = TAB_GAP;
-    bar.style.marginBottom = TAB_BAR_MARGIN;
-
-    const search = new SearchComponent(bar)
-      .setPlaceholder("Search all settings")
-      .setValue(this.query)
-      .onChange((value) => {
-        this.query = value;
-        this.drawBody();
-      });
-    search.containerEl.style.flexGrow = "1"; // the field takes the width the button leaves
-
-    const resetButton = bar.createEl("button", { text: "Reset all settings", cls: WARNING_BUTTON_CLASS });
-    resetButton.addEventListener("click", () => new ResetAllModal(this.app, this.plugin.manifest.name, () => this.resetAll()).open());
+  groupPage(group) {
+    return {
+      type: "page",
+      name: group.name,
+      desc: group.desc,
+      displayValue: () => this.groupValue(group),
+      items: [...this.previewBox(group), ...this.groupBoxes(group)],
+    };
   }
 
-  // With a search: the matches of every group. Without: the tab bar, then the open group's settings
-  drawBody() {
-    this.bodyEl.empty();
-    this.itemsEl = this.bodyEl;
-    const query = this.query.trim().toLowerCase();
-    if (query) {
-      this.drawSearchResults(query);
+  // The box with the group's example, first on its page; none for a group without a `preview`
+  previewBox(group) {
+    const sample = group.preview;
+    if (!sample) return [];
+    return [
+      {
+        type: "group",
+        id: "preview",
+        heading: "Example",
+        visible: () => sample.isShown?.(this.plugin) ?? true,
+        items: [
+          {
+            name: "Example",
+            id: "preview",
+            searchable: false, // Obsidian's settings search leaves it out
+            render: (row, box) => this.drawPreview(sample, row, box),
+          },
+        ],
+      },
+    ];
+  }
+
+  // Fill the example's row; returns its cleanup, which Obsidian runs before a redraw and when the page is left
+  drawPreview(sample, row, box) {
+    this.releasePreview();
+    row.infoEl.style.display = "none";
+    row.controlEl.style.display = "none";
+    outlinePreviewBox(box.listEl);
+    const height = this.previewHeights.get(sample) ?? 0;
+    const preview = new SettingsPreview(this.plugin, sample, row.settingEl, height);
+    this.preview = preview;
+    return () => {
+      if (this.preview === preview) this.releasePreview();
+    };
+  }
+
+  releasePreview() {
+    if (this.preview === null) return;
+    this.preview.stopStaying(); // the height kept for the next one is the full one
+    this.previewHeights.set(this.preview.sample, this.preview.el.offsetHeight);
+    this.preview.release();
+    this.preview = null;
+  }
+
+  // A setting on the open page changed: its example follows
+  refreshPreview() {
+    this.preview?.refreshSoon();
+  }
+
+  // What a group's row says on its right: "3 of 5 on"; nothing for a group with no toggle
+  groupValue(group) {
+    const toggles = group.items.filter((item) => item.type !== "dropdown");
+    if (toggles.length === 0) return "";
+    const countOn = toggles.filter((item) => this.plugin.settings[item.key]).length;
+    if (toggles.length === 1) return countOn === 1 ? "On" : "Off";
+    return `${countOn} of ${toggles.length} on`;
+  }
+
+  // The boxes of a group's page, in GROUPS order
+  groupBoxes(group) {
+    const boxes = [];
+    let sharedBox = null; // the box that takes the next tweak without sub-settings
+    for (const item of group.items) {
+      if (subSettings(item).length > 0) {
+        boxes.push(...this.itemBoxes(item));
+        sharedBox = null;
+        continue;
+      }
+      if (sharedBox === null || item.heading !== undefined) {
+        sharedBox = { type: "group", id: item.key, heading: item.heading, items: [] };
+        boxes.push(sharedBox);
+      }
+      sharedBox.items.push(this.itemRow(item));
+    }
+    return boxes;
+  }
+
+  /* The boxes of a tweak with settings of its own. The entries of a list
+     need a box of the type "list" (public API since Obsidian 1.13.0), which
+     gives them the drag handle, the delete button and the keys: arrows to go
+     from one to the next, Alt + arrows to move it, Delete. The row that adds
+     an entry stands above it: the first list's at the end of the tweak's
+     box, any other list's in a box of its own. */
+  itemBoxes(item) {
+    const boxes = [
+      { type: "group", id: item.key, heading: item.heading, items: [this.itemRow(item), ...this.subRows(item)] },
+    ];
+    (item.lists || []).forEach((list, index) => {
+      const addRow = this.subRow(item, list, (row) => this.drawListAdd(row, list));
+      if (index === 0) {
+        boxes[0].items.push(addRow);
+      } else {
+        const isOn = () => Boolean(this.plugin.settings[item.key]);
+        boxes.push({ type: "group", id: `${list.key}-add`, visible: isOn, items: [addRow] });
+      }
+      boxes.push(this.listBox(item, list));
+    });
+    return boxes;
+  }
+
+  itemRow(item) {
+    return {
+      id: item.key,
+      name: item.name,
+      desc: shortText(item.short, item.desc),
+      aliases: subSettings(item).map((sub) => sub.name), // so the search finds them while the toggle is off
+      render: (row) => {
+        if (item.endsExample) markExampleEnd(row);
+        return this.drawItem(row, item);
+      },
+    };
+  }
+
+  // The rows under an item's toggle; its lists are in itemBoxes
+  subRows(item) {
+    return [
+      ...(item.dropdowns || []).map((sub) => this.subRow(item, sub, (row) => this.drawDropdown(row, sub))),
+      ...(item.sliders || []).map((sub) => this.subRow(item, sub, (row) => this.drawSlider(row, sub))),
+      ...(item.colors || []).map((sub) => this.subRow(item, sub, (row) => this.drawColor(row, sub))),
+    ];
+  }
+
+  // One row under an item's toggle, shown while it is on, filled by draw(row)
+  subRow(item, sub, draw) {
+    return {
+      id: sub.part === undefined ? sub.key : `${sub.key}.${sub.part}`,
+      name: sub.name,
+      visible: () => Boolean(this.plugin.settings[item.key]),
+      render: (row) => {
+        draw(row);
+        const isChanged = this.isEntryChanged(subEntry(sub));
+        return this.addResetArrow(row, `Reset ${sub.name} to its default`, isChanged, () => this.resetSettings([sub]));
+      },
+    };
+  }
+
+  // The page with one row per command, made from the commands the plugin has added (PluginCommands)
+  commandsPage() {
+    const { pluginCommands } = this.plugin;
+    const ids = [...pluginCommands.commands.keys()];
+    return {
+      type: "page",
+      id: "commands",
+      name: "Commands and shortcuts",
+      desc: "Turn commands on or off and see their shortcuts.",
+      displayValue: () => {
+        const countOn = ids.filter((id) => pluginCommands.idsInObsidian.has(id)).length;
+        if (ids.length === 1) return countOn === 1 ? "On" : "Off";
+        return `${countOn} of ${ids.length} on`;
+      },
+      items: [{ type: "group", id: "commands", heading: "Palette commands", items: ids.map((id) => this.commandRow(id)) }],
+    };
+  }
+
+  /* A command: its shortcut, a button to the Hotkeys settings and a switch.
+     The button is locked while the command is off, since Obsidian does not
+     list it then. Obsidian draws a tab again each time it is opened, so a
+     shortcut changed in Hotkeys is right on the way back. */
+  commandRow(id) {
+    const { pluginCommands } = this.plugin;
+    const { command, desc } = pluginCommands.commands.get(id);
+    return {
+      id: `command-${id}`,
+      name: command.name,
+      desc,
+      render: (row) => {
+        const isOn = pluginCommands.idsInObsidian.has(id);
+        const shortcut = pluginCommands.shortcutOf(id);
+        if (shortcut !== null) {
+          // The look of a shortcut in Obsidian's own Hotkeys settings (1.16.2 app.css)
+          const shortcutEl = row.controlEl.createSpan({ cls: "setting-hotkey mod-empty", text: shortcut || "No shortcut" });
+          shortcutEl.style.alignSelf = "center";
+          if (!isOn) shortcutEl.style.opacity = MISSING_PLUGIN_OPACITY;
+        }
+        row.addExtraButton((button) =>
+          button
+            .setIcon("keyboard")
+            .setTooltip(`Change the shortcut of ${command.name}`)
+            .setDisabled(!isOn)
+            .onClick(() => pluginCommands.openHotkeys(id))
+        );
+        row.addToggle((toggle) => {
+          toggle.setValue(isOn).onChange((value) => this.switchCommand(id, value));
+          toggle.toggleEl.setAttribute("aria-label", `${command.name}: in the command palette`);
+        });
+      },
+    };
+  }
+
+  async switchCommand(id, isOn) {
+    const others = this.plugin.settings[DISABLED_COMMANDS_KEY].filter((other) => other !== id);
+    await this.setAndSave(DISABLED_COMMANDS_KEY, isOn ? others : [...others, id]);
+    this.update();
+  }
+
+  exportRow() {
+    return {
+      id: "export",
+      name: "Export settings",
+      desc: "Save all settings in a file. Lists in it can hold names of folders and files from this vault.",
+      render: (row) => {
+        row.addButton((button) => button.setButtonText("Export").onClick(() => this.exportSettings()));
+      },
+    };
+  }
+
+  importRow() {
+    return {
+      id: "import",
+      name: "Import settings",
+      desc: "Read the settings from an exported file. You see what changes first.",
+      render: (row) => {
+        row.addButton((button) => button.setButtonText("Import").onClick(() => this.chooseImport(row.settingEl.doc)));
+      },
+    };
+  }
+
+  restoreRow() {
+    return {
+      id: "restore",
+      name: "Restore an earlier version",
+      desc: `The last ${BACKUPS_MAX} versions, saved before the first change of a day and before every reset, import and restore.`,
+      render: (row) => {
+        row.addButton((button) => button.setButtonText("Choose").onClick(() => this.chooseBackup()));
+      },
+    };
+  }
+
+  resetAllRow() {
+    return {
+      id: "reset-all",
+      name: "Reset all settings",
+      desc: "Put every setting of this plugin back to its default.",
+      render: (row) => {
+        row.addButton((button) => button.setButtonText("Reset all").setDestructive().onClick(() => this.askResetAll()));
+      },
+    };
+  }
+
+  // The box about the plugin itself: a row of buttons that open its GitHub pages
+  footerRow() {
+    const pages = [
+      { text: "Open an issue", icon: "bug", url: `${REPO_URL}/issues/new` },
+      { text: "Source code", icon: "github", url: REPO_URL },
+      { text: "License", icon: "scale", url: `${REPO_URL}/blob/HEAD/LICENSE` },
+      { text: `v${this.plugin.manifest.version}`, icon: null, url: `${REPO_URL}/releases` },
+    ];
+    return {
+      id: "footer",
+      name: "About this plugin",
+      searchable: false, // nothing to set here: Obsidian's settings search leaves it out
+      render: (row) => {
+        row.infoEl.style.display = "none";
+        row.controlEl.style.display = "none";
+        const buttonsEl = row.settingEl.createDiv();
+        Object.assign(buttonsEl.style, {
+          display: "flex",
+          flexWrap: "wrap",
+          justifyContent: "center",
+          gap: "var(--size-4-2)",
+          width: "100%",
+        });
+        for (const page of pages) this.addPageButton(buttonsEl, page);
+        return () => buttonsEl.remove(); // Obsidian keeps the row when it draws the page again
+      },
+    };
+  }
+
+  // A button that opens a web page; icon: a Lucide icon in Obsidian 1.16.2, or null
+  addPageButton(parentEl, { text, icon, url }) {
+    const buttonEl = parentEl.createEl("button", { attr: { "aria-label": `${text}: opens GitHub in the browser` } });
+    buttonEl.style.gap = "var(--size-4-2)";
+    if (icon !== null) setIcon(buttonEl.createSpan({ attr: { style: "display: flex" } }), icon);
+    buttonEl.createSpan({ text });
+    buttonEl.addEventListener("click", () => window.open(url));
+  }
+
+  notify(text) {
+    new Notice(`${this.plugin.manifest.name}: ${text}`);
+  }
+
+  async exportSettings() {
+    this.flushSliderSave();
+    const { app, manifest } = this.plugin;
+    try {
+      const name = `${manifest.id}-settings-${localDay(new Date())}.json`;
+      const path = await saveTextFile(app, name, exportText(this.plugin));
+      if (path !== null) this.notify(`settings exported to ${path}`);
+    } catch (error) {
+      this.notify(`the settings could not be exported (${error.message}).`);
+    }
+  }
+
+  /* Ask for the file to import. The field is made in the window the button
+     is in: a browser opens the file dialog only for a window that was just
+     clicked (MDN, user activation). */
+  chooseImport(doc) {
+    const inputEl = doc.createElement("input");
+    inputEl.type = "file";
+    inputEl.accept = ".json";
+    inputEl.addEventListener("change", () => this.importFile(inputEl.files[0]));
+    inputEl.click();
+  }
+
+  async importFile(file) {
+    let text;
+    try {
+      text = await file.text();
+    } catch (error) {
+      this.notify(`the file could not be read (${error.message}).`);
       return;
     }
-    this.addTabBar();
-    for (const item of GROUPS[this.activeGroup].items) this.addItem(item);
-  }
-
-  // Matching items of every group, each group under its own heading
-  drawSearchResults(query) {
-    let found = 0;
-    for (const group of GROUPS) {
-      const items = group.items.filter((item) => itemMatches(group, item, query));
-      if (items.length === 0) continue;
-      found += items.length;
-      new Setting(this.itemsEl).setName(group.name).setHeading();
-      for (const item of items) this.addItem(item);
+    const { refusal, settings, unknownCount } = readExport(text, this.plugin.manifest);
+    if (refusal !== undefined) {
+      this.notify(`nothing was imported. ${refusal}`);
+      return;
     }
-    if (found === 0) this.itemsEl.createEl("p", { text: `No setting matches "${this.query.trim()}".` });
+    const lines = [`From ${file.name}. The current settings are backed up first; Restore an earlier version brings them back.`];
+    if (unknownCount > 0) {
+      const counted = unknownCount === 1 ? "1 setting in the file is" : `${unknownCount} settings in the file are`;
+      lines.push(`${counted} not known to this version and left out.`);
+    }
+    const changes = settingChanges(this.plugin, this.plugin.settings, settings);
+    if (changes.length === 0) {
+      this.notify(["the file has the settings you already have, so nothing changes.", ...lines.slice(1)].join(" "));
+      return;
+    }
+    new ConfirmWindow(this.app, {
+      title: `Import ${this.plugin.manifest.name} settings?`,
+      lines,
+      changes,
+      confirmText: "Import",
+      onConfirm: () => this.replaceAll(settings, "import", "settings imported."),
+    }).open();
   }
 
-  addItem(item) {
-    this.addMainRow(item);
-    // Sub-settings only while the toggle is on, indented under it
-    if (!this.plugin.settings[item.key]) return;
-    for (const dropdown of item.dropdowns || []) this.addDropdownRow(dropdown);
-    for (const textField of item.texts || []) this.addTextRow(textField);
-    for (const slider of item.sliders || []) this.addSliderRow(slider);
+  async chooseBackup() {
+    this.flushSliderSave();
+    try {
+      const backups = await this.plugin.backups.list();
+      const restore = (settings) => this.replaceAll(settings, "restore", "earlier settings restored.");
+      new RestoreWindow(this.plugin, backups, restore).open();
+    } catch (error) {
+      this.notify(`the earlier versions could not be read (${error.message}).`);
+    }
   }
 
-  /* Every key back to DEFAULTS. The settings object is changed in place, not
-     replaced, so any code that read plugin.settings earlier sees the new values. */
-  async resetAll() {
-    const settings = this.plugin.settings;
-    const noteState = settings[NOTE_STATE_KEY]; // per-note flags are not settings (NoteFlags): kept
-    for (const key of Object.keys(settings)) delete settings[key];
-    Object.assign(settings, DEFAULTS);
-    if (noteState) settings[NOTE_STATE_KEY] = noteState;
-    await this.plugin.save();
-    this.display();
-    new Notice(`${this.plugin.manifest.name}: all settings reset to their defaults.`);
+  askResetAll() {
+    const defaults = freshDefault(DEFAULTS);
+    const changes = settingChanges(this.plugin, this.plugin.settings, defaults);
+    if (changes.length === 0) {
+      this.notify("every setting is already on its default.");
+      return;
+    }
+    new ConfirmWindow(this.app, {
+      title: `Reset all ${this.plugin.manifest.name} settings?`,
+      lines: [RESET_ALL_TEXT],
+      changes,
+      confirmText: "Reset all",
+      isWarning: true,
+      onConfirm: () => this.replaceAll(defaults, "reset", "all settings reset to their defaults."),
+    }).open();
   }
 
-  /* One button per group, in one row, in GROUPS order (2026-12-02);
-     the open one is highlighted, a click opens another. A narrow
-     window wraps the buttons instead of overflowing. */
-  addTabBar() {
-    const bar = this.bodyEl.createDiv();
-    bar.style.display = "flex";
-    bar.style.flexWrap = "wrap";
-    bar.style.alignItems = "center";
-    bar.style.gap = TAB_GAP;
-    bar.style.marginBottom = TAB_BAR_MARGIN;
-    GROUPS.forEach((group, index) => {
-      const button = bar.createEl("button", { text: group.name });
-      if (index === this.activeGroup) button.addClass(ACTIVE_TAB_CLASS);
-      button.addEventListener("click", () => {
-        this.activeGroup = index;
-        this.display();
-      });
-    });
+  // Put other settings in place of all of them, after a backup (Plugin.replaceSettings), and say so
+  async replaceAll(settings, reason, doneText) {
+    this.flushSliderSave();
+    try {
+      await this.plugin.replaceSettings(settings, reason);
+      this.notify(doneText);
+    } catch (error) {
+      this.notify(error.message);
+    }
+    this.update();
+    this.refreshPreview();
   }
 
+  // Save a setting, then show or hide what depends on it (sub-settings, the example) and bring the example up to date
   async setAndSave(key, value) {
     this.plugin.settings[key] = value;
+    this.refreshResetArrows();
     await this.plugin.save();
+    this.refreshDomState();
+    this.refreshPreview();
   }
 
-  // The item's own row: a dropdown, or else a toggle, with its explanation (describeRow)
-  addMainRow(item) {
-    const row = new Setting(this.itemsEl).setName(item.name);
+  /* The item's own row: a dropdown, or else a toggle, with its explanation
+     (describeRow) and, when it has settings under it, the reset arrow of
+     its whole box. Returns the arrow's cleanup. */
+  drawItem(row, item) {
     this.describeRow(row, item.short, [...(item.desc || []), ...this.requirementLines(item)]);
     if (item.type === "dropdown") {
       row.addDropdown((dropdown) =>
@@ -609,21 +1469,20 @@ class TweaksSettingTab extends PluginSettingTab {
       );
     } else {
       row.addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings[item.key]).onChange(async (value) => {
-          await this.setAndSave(item.key, value);
-          if (subSettings(item).length > 0) this.display(); // show or hide its sub-settings
-        })
+        toggle.setValue(this.plugin.settings[item.key]).onChange((value) => this.setAndSave(item.key, value))
       );
     }
+    const removeArrow = subSettings(item).length > 0 ? this.addBoxArrow(row, item) : undefined;
     this.markRequirements(row, item);
+    return removeArrow;
   }
 
   /* The requirements of a tweak (see `requires` above GROUPS) as tooltip
      lines, after its explanation (2026-12-02: moved from the title
      into the info button): a "Requires:" block and an "Optional:" block
      ("docx with X", for a `part`), each line ending in a check or an x,
-     which StyledTooltips colours green or red. Checked each time the tab
-     is drawn, so reopening the tab is enough. */
+     which StyledTooltips colours green or red. Checked each time the page
+     is drawn, so reopening it is enough. */
   requirementLines(item) {
     if (!item.requires) return [];
     const mark = (requirement) => (requirement.isMet(this.app) ? MET_MARK : MISSING_MARK);
@@ -646,56 +1505,37 @@ class TweaksSettingTab extends PluginSettingTab {
   /* A missing requirement that is not a `part` dims the row and locks its
      toggle (2026-12-01); the saved value is kept, so the tweak works
      again once the requirement is back. Obsidian's CSS gives a disabled
-     setting row no look of its own, hence the opacity. */
+     setting row no look of its own, hence the opacity. Both are set either
+     way, since a redraw reuses the row. */
   markRequirements(row, item) {
     const missing = (item.requires || []).some((requirement) => !requirement.part && !requirement.isMet(this.app));
-    if (!missing) return;
-    row.settingEl.style.opacity = MISSING_PLUGIN_OPACITY;
-    row.setDisabled(true); // Setting.setDisabled also disables the toggle or dropdown
-  }
-
-  /* A sub-setting row (dropdown, text field, slider) under its toggle.
-     2026-12-01: the indent alone did not show they belong to the
-     toggle, because the theme draws each row as its own card. So the whole
-     card moves right (margin, not padding) and gets an accent bar on its
-     left edge. */
-  markSubRow(row) {
-    row.settingEl.style.marginInlineStart = SUB_SETTING_INDENT;
-    row.settingEl.style.borderInlineStart = SUB_SETTING_BAR;
+    row.settingEl.style.opacity = missing ? MISSING_PLUGIN_OPACITY : "";
+    row.setDisabled(missing); // Setting.setDisabled also disables the toggle or dropdown
   }
 
   /* A row's explanation (2026-12-02: a clean page): one line, the
-     summary (short) or else the explanation's first line, cut with "..."
-     if the window is narrow; and an info button whose tooltip, after
+     summary (short) or else the explanation's first line; and, when there
+     is more to say, an info button whose tooltip, after
      INFO_TOOLTIP_DELAY_MS, holds the full explanation (setTooltip's delay
      option, 1.15.1 app.js), laid out by StyledTooltips in Obsidian's wide
-     tooltip (mod-wide, 1.15.1 app.css). While searching, the full text
-     shows in the row instead, since the match may be in it. Added before
-     the row's control, so the button sits left of it. desc: the item's
-     explanation, an array of lines (see GROUPS). */
+     tooltip (mod-wide, 1.15.1 app.css). Added before the row's control, so
+     the button sits left of it. desc: the item's explanation, an array of
+     lines (see GROUPS). */
   describeRow(row, short, desc) {
     const full = descText(desc);
     if (!full) return;
-    if (this.query.trim()) {
-      row.setDesc(full);
-      row.descEl.style.whiteSpace = "pre-line"; // keep its line breaks
-      return;
-    }
-    const oneLine = short ?? full.split("\n")[0];
+    const oneLine = shortText(short, desc);
     row.setDesc(oneLine);
-    // Nothing more to say (2026-12-02): no info button, and the line may wrap, since nothing else shows the rest
     if (full === oneLine) return;
-    const descStyle = row.descEl.style;
-    descStyle.whiteSpace = "nowrap";
-    descStyle.overflow = "hidden";
-    descStyle.textOverflow = "ellipsis";
-    row.infoEl.style.minWidth = "0"; // lets the text column shrink below its one-line width, so the "..." shows
-    row.addExtraButton((button) =>
+    row.addExtraButton((button) => {
       button.setIcon(INFO_ICON).setTooltip(full, {
         delay: INFO_TOOLTIP_DELAY_MS,
         classes: [STYLED_TOOLTIP_CLASS, WIDE_TOOLTIP_CLASS],
-      })
-    );
+      });
+      // The tooltip shows in the window Settings is in, known only once the row is there
+      const { extraSettingsEl } = button;
+      extraSettingsEl.addEventListener("mouseover", () => this.plugin.styledTooltips.watch(extraSettingsEl.doc));
+    });
   }
 
   /* A slider's or dropdown's row: "Default: ..." on its line and, when the
@@ -710,23 +1550,102 @@ class TweaksSettingTab extends PluginSettingTab {
     }
   }
 
-  addTextRow(textField) {
-    const row = new Setting(this.itemsEl).setName(textField.name);
-    this.markSubRow(row);
-    this.describeRow(row, textField.short, textField.desc);
-    row.addText((text) => {
-      text
-        .setValue(this.plugin.settings[textField.key])
-        .onChange((value) => this.setAndSave(textField.key, value));
-      text.inputEl.style.width = TEXT_INPUT_WIDTH;
+  // A color: a swatch that opens the window with its live preview
+  drawColor(row, sub) {
+    const { name, title, defaultColor, presets, hasStrength, drawPreview } = sub;
+    this.describeRow(row, sub.short, sub.desc);
+    addColorButton(row, this.app, {
+      title: title ?? name,
+      value: savedColor(this.plugin.settings, sub),
+      defaultColor,
+      presets,
+      hasStrength,
+      drawPreview: (boxEl) => drawPreview(boxEl, this.plugin),
+      onSave: (value) => this.setAndSave(sub.key, settingWithColor(this.plugin.settings, sub, value)),
     });
-    this.addResetButton(row, textField);
+  }
+
+  // The row that adds an entry to a list: a text field with choices, and why a text is refused
+  drawListAdd(row, list) {
+    this.describeRow(row, list.short, list.desc);
+    row.addText((text) => {
+      const { inputEl } = text;
+      inputEl.style.width = LIST_INPUT_WIDTH;
+      text.setPlaceholder(list.placeholder).onChange(() => row.setErrorMessage(null));
+      const isNew = (choice) => listRefusal(list, this.plugin.settings[list.key], choice) === null;
+      new ListSuggest(
+        this.app,
+        inputEl,
+        () => list.choices(this.plugin).filter(isNew),
+        () => this.addTyped(row, list, inputEl)
+      );
+      inputEl.addEventListener("keydown", (event) => {
+        // An Enter that chose one of the suggestions is already handled
+        if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) this.addTyped(row, list, inputEl);
+      });
+      this.listInputs.set(list.key, inputEl);
+    });
+    row.addButton((button) => button.setButtonText("Add").onClick(() => this.addTyped(row, list, this.listInputs.get(list.key))));
+  }
+
+  // Add what is typed in a list's field, or say on the row why not
+  addTyped(row, list, inputEl) {
+    const entries = this.plugin.settings[list.key];
+    const text = list.clean(inputEl.value, this.plugin);
+    const refusal = listRefusal(list, entries, text);
+    row.setErrorMessage(refusal);
+    if (refusal !== null) return;
+    if (list.add) {
+      list.add(text, this.plugin);
+      return;
+    }
+    this.saveList(list, [...entries, text]);
+    this.listInputs.get(list.key)?.focus(); // the rows are new; the next entry can be typed at once
+  }
+
+  // The entries of a list, in a box where Obsidian lets them be dragged and deleted (itemBoxes)
+  listBox(item, list) {
+    const entries = this.plugin.settings[list.key];
+    const timesSeen = new Map(); // text -> how often so far: old settings can hold the same entry twice
+    const entryRow = (entry, index) => {
+      const text = listTextOf(list, entry);
+      const nth = timesSeen.get(text) ?? 0;
+      timesSeen.set(text, nth + 1);
+      const replace = (changed) => this.saveList(list, listReplaced(entries, index, changed));
+      return {
+        id: `${list.key}:${nth}:${text}`, // not its index: a dragged row stays the same row in its new place
+        name: text,
+        desc: list.describe?.(entry, this.plugin),
+        searchable: false, // the settings search is for settings, not for what is in them
+        render: (row) => {
+          list.drawEntry?.(row, entry, replace, this.plugin);
+        },
+      };
+    };
+    return {
+      type: "list",
+      id: list.key,
+      visible: () => Boolean(this.plugin.settings[item.key]),
+      emptyState: list.emptyText,
+      items: entries.map(entryRow),
+      onDelete: (index) => this.saveList(list, listWithout(entries, index)),
+      onReorder: (from, to) => this.saveList(list, listMoved(entries, from, to)),
+    };
+  }
+
+  /* Save a list and draw its rows again. Drawn first: Obsidian puts the
+     focus on the moved row right after onReorder. The example comes after
+     the save, which brings the plugin's CSS up to date. */
+  async saveList(list, entries) {
+    this.plugin.settings[list.key] = entries;
+    const saved = this.plugin.save();
+    this.update();
+    await saved;
+    this.refreshPreview();
   }
 
   // A choice between a few options, under its toggle (e.g. the PDF viewport marker's style)
-  addDropdownRow(dropdown) {
-    const row = new Setting(this.itemsEl).setName(dropdown.name);
-    this.markSubRow(row);
+  drawDropdown(row, dropdown) {
     this.describeSubRow(row, dropdown, dropdown.options[dropdown.default]);
     row.addDropdown((control) =>
       control
@@ -734,29 +1653,25 @@ class TweaksSettingTab extends PluginSettingTab {
         .setValue(this.plugin.settings[dropdown.key])
         .onChange((value) => this.setAndSave(dropdown.key, value))
     );
-    this.addResetButton(row, dropdown);
   }
 
-  addSliderRow(slider) {
-    // The row's name shows the current value, so it is rebuilt on every change
-    const label = () => `${slider.name}: ${this.plugin.settings[slider.key]} ${slider.unit}`;
-    const row = new Setting(this.itemsEl).setName(label());
-    this.markSubRow(row);
-    this.describeSubRow(row, slider, `${slider.default} ${slider.unit}`);
+  // Obsidian prints the value beside the slider (setDisplayFormat, public API since 1.13.0)
+  drawSlider(row, slider) {
+    this.describeSubRow(row, slider, sliderText(slider, slider.default));
     row.addSlider((control) =>
       control
         .setLimits(slider.min, slider.max, slider.step)
         .setValue(this.plugin.settings[slider.key])
+        .setDisplayFormat((value) => sliderText(slider, value))
         .setInstant(true)
-        .setDynamicTooltip()
         .onChange((value) => {
           this.plugin.settings[slider.key] = value;
-          row.setName(label());
           this.plugin.applyCss(); // the look follows the slider at once
+          this.refreshPreview();
+          this.refreshResetArrows();
           this.saveSliderSoon();
         })
     );
-    this.addResetButton(row, slider);
   }
 
   /* setInstant(true) fires onChange on every step of a drag. Writing
@@ -775,20 +1690,1070 @@ class TweaksSettingTab extends PluginSettingTab {
     this.plugin.save();
   }
 
-  // A button that puts a slider, a text field or a dropdown back to its default
-  addResetButton(row, subSetting) {
-    row.addExtraButton((button) =>
-      button
-        .setIcon(RESET_ICON)
-        .setTooltip("Reset to default")
-        .onClick(async () => {
-          await this.setAndSave(subSetting.key, subSetting.default);
-          this.display();
-        })
-    );
+  // Whether an entry (settingEntries) is off its default now, as a function; the default is read once
+  isEntryChanged({ read }) {
+    const standard = read(DEFAULTS);
+    return () => !isSameValue(read(this.plugin.settings), standard);
+  }
+
+  /* A reset arrow, there only while isChanged() (2026-12-30). It is
+     the first of the row's controls and hidden with `visibility`, which
+     keeps its place, so nothing moves as it comes and goes; hidden like
+     that, it takes no focus and no screen reader reads it. label: its
+     tooltip, which names the setting. Returns the cleanup for the row's
+     `render`. */
+  addResetArrow(row, label, isChanged, reset) {
+    let followSettings;
+    row.addExtraButton((button) => {
+      const { extraSettingsEl } = button.setIcon(RESET_ICON).setTooltip(label).onClick(reset);
+      row.controlEl.prepend(extraSettingsEl);
+      followSettings = () => {
+        extraSettingsEl.style.visibility = isChanged() ? "" : "hidden";
+      };
+    });
+    followSettings();
+    this.resetArrows.add(followSettings);
+    return () => this.resetArrows.delete(followSettings);
+  }
+
+  // A setting on the open page changed: the arrows follow
+  refreshResetArrows() {
+    for (const followSettings of this.resetArrows) followSettings();
+  }
+
+  // The arrow of a tweak with settings under it: it puts back everything in its box
+  addBoxArrow(row, item) {
+    const checks = itemEntries(item).map((entry) => this.isEntryChanged(entry));
+    const isChanged = () => checks.some((isEntryOff) => isEntryOff());
+    return this.addResetArrow(row, `Reset ${item.name} and its settings to their defaults`, isChanged, () => this.resetBox(item));
+  }
+
+  // Asked first when a list or several settings would go
+  resetBox(item) {
+    const { settings } = this.plugin;
+    const changes = itemEntries(item)
+      .map((entry) => changeOf(entry, settings, DEFAULTS))
+      .filter((change) => change !== null);
+    const resetAll = () => this.resetSettings([{ key: item.key, default: DEFAULTS[item.key] }, ...subSettings(item)]);
+    const hasList = (item.lists ?? []).length > 0;
+    if (!hasList && changes.length <= 1) {
+      resetAll();
+      return;
+    }
+    new ConfirmWindow(this.app, {
+      title: `Reset ${item.name}?`,
+      lines: ["These settings go back to their defaults."],
+      changes,
+      confirmText: "Reset",
+      isWarning: true,
+      onConfirm: resetAll,
+    }).open();
+  }
+
+  // Put settings back to their defaults; each is { key, part, default }, as under a toggle in GROUPS
+  async resetSettings(subs) {
+    const { settings } = this.plugin;
+    for (const sub of subs) {
+      settings[sub.key] = sub.part === undefined ? freshDefault(sub.default) : settingWithColor(settings, sub, null);
+    }
+    await this.plugin.save();
+    this.update();
+    this.refreshPreview();
   }
 }
 // ---- end shared: settings-tab ----
+
+// ---- shared: settings-values ----
+/* The settings as values to check, compare and name (2026-12-30): for
+   the reset arrows, and for the windows that say what a reset, an import or
+   a restore will change.
+   Defined outside this block: settingsFrom(raw), which makes valid settings
+   of anything read from data.json, an export or a backup; and
+   OTHER_SETTINGS, the settings that are not in GROUPS: key -> its entries
+   (settingEntries), {} when there are none. */
+const DISABLED_COMMANDS_KEY = "disabledCommands"; // the ids of the commands turned off (PluginCommands)
+const CHANGE_LIST_MAX = 5; // entries of a list named in a change; the others are counted
+const CHANGE_TEXT_MAX = 120; // characters of a value in a change
+
+const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+// Equal by content. A key that holds undefined counts as missing, as it is in data.json.
+function isSameValue(first, second) {
+  if (first === second) return true;
+  if (Array.isArray(first) && Array.isArray(second)) {
+    return first.length === second.length && first.every((entry, index) => isSameValue(entry, second[index]));
+  }
+  if (!isPlainObject(first) || !isPlainObject(second)) return false;
+  const keys = new Set([...Object.keys(first), ...Object.keys(second)]);
+  return [...keys].every((key) => isSameValue(first[key], second[key]));
+}
+
+// A copy of the settings as data.json would hold them, without the per-note flags, which name the owner's notes
+function settingsCopy(settings) {
+  const { [NOTE_STATE_KEY]: _, ...copied } = settings;
+  return JSON.parse(JSON.stringify(copied));
+}
+
+/* A saved number as its slider could give it: out of range, the nearest
+   limit; a fraction is rounded where the slider has only whole numbers */
+function sliderValue({ min, max, step }, saved) {
+  const inRange = Math.min(max, Math.max(min, saved));
+  return Number.isInteger(min) && Number.isInteger(step) ? Math.round(inRange) : inRange;
+}
+
+/* A copy of raw saved data in which every setting of GROUPS has a value of
+   the right type; one of the wrong type is left out, so its default takes
+   its place. A slider's number is brought into its range (sliderValue). List
+   entries and colors are checked by each plugin or where they are used. */
+function withRightTypes(raw) {
+  const data = isPlainObject(raw) ? structuredClone(raw) : {};
+  const keepIf = (key, isRight) => {
+    if (!isRight(data[key])) delete data[key];
+  };
+  const isOptionOf = (options) => (value) => Object.keys(options).includes(value);
+  for (const item of ITEMS) {
+    keepIf(item.key, item.type === "dropdown" ? isOptionOf(item.options) : (value) => typeof value === "boolean");
+    for (const { key, options } of item.dropdowns ?? []) keepIf(key, isOptionOf(options));
+    for (const slider of item.sliders ?? []) {
+      keepIf(slider.key, Number.isFinite);
+      if (slider.key in data) data[slider.key] = sliderValue(slider, data[slider.key]);
+    }
+    for (const { key } of item.lists ?? []) keepIf(key, Array.isArray);
+    for (const { key, part } of item.colors ?? []) {
+      keepIf(key, (value) => isPlainObject(value) || (part === undefined && typeof value === "string"));
+    }
+  }
+  keepIf(DISABLED_COMMANDS_KEY, Array.isArray);
+  if (DISABLED_COMMANDS_KEY in data) {
+    const ids = data[DISABLED_COMMANDS_KEY].filter((id) => typeof id === "string");
+    data[DISABLED_COMMANDS_KEY] = [...new Set(ids)];
+  }
+  return data;
+}
+
+const isKnownSetting = (key) => Object.hasOwn(DEFAULTS, key) || Object.hasOwn(OTHER_SETTINGS, key);
+
+/* An entry stands for one setting in a comparison:
+   - name: what the user knows it by;
+   - read(settings): its value, made so that two values that mean the same
+     are equal: a color on its default and one never chosen, for example;
+   - textOf(value): the value in words; for an array, one entry of it. */
+
+const switchText = (isOn) => (isOn ? "On" : "Off");
+
+// A color's two modes and strength in words; null: there is none, the theme's own shows
+function colorText(parts, presets = {}) {
+  if (parts === null) return "the theme's own color";
+  const nameOf = (color) => (Object.hasOwn(presets, color) ? presets[color].name : color);
+  const { light, dark, strength } = parts;
+  const colors = light === dark ? nameOf(light) : `${nameOf(light)} (light mode), ${nameOf(dark)} (dark mode)`;
+  return strength === COLOR_FULL_STRENGTH ? colors : `${colors}, strength ${strength}%`;
+}
+
+function colorEntry(sub) {
+  const { name, defaultColor, presets } = sub;
+  return {
+    name,
+    read: (settings) => {
+      const parts = colorParts(savedColor(settings, sub), presets) ?? colorParts(defaultColor, presets);
+      return parts && { light: parts.light, dark: parts.dark, strength: parts.strength };
+    },
+    textOf: (parts) => colorText(parts, presets),
+  };
+}
+
+// The entry of a setting under a toggle (see GROUPS)
+function subEntry(sub) {
+  const read = (settings) => settings[sub.key];
+  if ("options" in sub) return { name: sub.name, read, textOf: (value) => sub.options[value] };
+  if ("min" in sub) return { name: sub.name, read, textOf: (value) => sliderText(sub, value) };
+  if ("clean" in sub) return { name: sub.name, read, textOf: sub.fullText ?? ((entry) => listTextOf(sub, entry)) };
+  return colorEntry(sub);
+}
+
+// The entries of an item: its own toggle or dropdown, then the settings under it
+function itemEntries(item) {
+  const textOf = item.type === "dropdown" ? (value) => item.options[value] : switchText;
+  const own = { name: item.name, read: (settings) => settings[item.key], textOf };
+  const subs = subSettings(item).map((sub) => {
+    const entry = subEntry(sub);
+    return { ...entry, name: `${item.name}: ${entry.name}` };
+  });
+  return [own, ...subs];
+}
+
+function settingEntries(plugin) {
+  const commandsEntry = {
+    name: "Commands turned off",
+    read: (settings) => [...(settings[DISABLED_COMMANDS_KEY] ?? [])].sort(),
+    textOf: (id) => plugin.pluginCommands.nameOf(id),
+  };
+  return [...ITEMS.flatMap(itemEntries), ...Object.values(OTHER_SETTINGS).flat(), commandsEntry];
+}
+
+const shortened = (text) => (text.length > CHANGE_TEXT_MAX ? `${text.slice(0, CHANGE_TEXT_MAX)}...` : text);
+
+/* A list in words, as it is on one side of a change: its entries the other
+   side does not have, then how many are on both. When only the order
+   differs, the entries as they stand. */
+function changedListText(entries, otherEntries, textOf) {
+  if (entries.length === 0) return "none";
+  const isInBoth = (entry) => otherEntries.some((other) => isSameValue(other, entry));
+  const own = entries.filter((entry) => !isInBoth(entry));
+  const isReordered = own.length === 0 && entries.length === otherEntries.length;
+  const named = isReordered ? entries : own;
+  const texts = named.slice(0, CHANGE_LIST_MAX).map(textOf);
+  if (named.length > CHANGE_LIST_MAX) texts.push(`${named.length - CHANGE_LIST_MAX} more`);
+  if (named.length < entries.length) texts.push(`${entries.length - named.length} the same`);
+  return texts.join(", ");
+}
+
+function changeOf({ name, read, textOf }, from, to) {
+  const [before, after] = [read(from), read(to)];
+  if (isSameValue(before, after)) return null;
+  const isList = Array.isArray(before) && Array.isArray(after);
+  const textOfSide = (value, other) => shortened(isList ? changedListText(value, other, textOf) : textOf(value));
+  return { name, from: textOfSide(before, after), to: textOfSide(after, before) };
+}
+
+// What differs between two settings objects, in the order of the pages: [{ name, from, to }], all texts
+function settingChanges(plugin, from, to) {
+  const isUnknown = (key) => !isKnownSetting(key) && key !== NOTE_STATE_KEY;
+  // Left by another version: they have no name, so their key stands for it
+  const unknownKeys = [...new Set([...Object.keys(from), ...Object.keys(to)])].filter(isUnknown);
+  const unknownEntries = unknownKeys.map((key) => ({
+    name: key,
+    read: (settings) => settings[key],
+    textOf: (value) => JSON.stringify(value) ?? "not set",
+  }));
+  const entries = [...settingEntries(plugin), ...unknownEntries];
+  return entries.map((entry) => changeOf(entry, from, to)).filter((change) => change !== null);
+}
+// ---- end shared: settings-values ----
+
+// ---- shared: settings-backups ----
+/* Earlier versions of the settings (2026-12-30), in the file
+   settings-backups.json beside data.json:
+     { format: 1, backups: [{ savedAt, reason, version, settings }] }
+   newest first, at most BACKUPS_MAX. savedAt: ISO 8601, UTC; reason: a key
+   of BACKUP_REASONS; version: the plugin's. They never hold the per-note
+   flags (settingsCopy). Obsidian Sync does not copy the file (it is not one
+   of the four of isPluginFile, see the header), so each device has its own. */
+const BACKUPS_FILE = "settings-backups.json";
+const BACKUPS_FORMAT = 1;
+const BACKUPS_MAX = 10;
+const BACKUP_REASONS = {
+  daily: "Before the first change of that day",
+  reset: "Before a reset of all settings",
+  import: "Before an import",
+  restore: "Before an earlier version was restored",
+};
+const EXPORT_FORMAT = 1;
+
+// A date as YYYY-MM-DD, by the clock of this device
+function localDay(date) {
+  const parts = [date.getFullYear(), date.getMonth() + 1, date.getDate()];
+  return parts.map((part) => String(part).padStart(2, "0")).join("-");
+}
+
+// The backups in the file's text; null when it is damaged or in a format this version does not know
+function parseBackups(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    return null;
+  }
+  const isBackup = (backup) =>
+    isPlainObject(backup) &&
+    isPlainObject(backup.settings) &&
+    Object.hasOwn(BACKUP_REASONS, backup.reason) &&
+    !Number.isNaN(Date.parse(backup.savedAt));
+  const isKnown = isPlainObject(data) && data.format === BACKUPS_FORMAT && Array.isArray(data.backups);
+  return isKnown && data.backups.every(isBackup) ? data.backups : null;
+}
+
+class SettingsBackups {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.path = `${plugin.manifest.dir}/${BACKUPS_FILE}`;
+    this.queue = Promise.resolve(); // the last job on the file; the next one waits for it
+    this.lastSaved = settingsCopy(plugin.settings); // as in data.json, to know what a save changes
+    this.daily = null; // { day, settings, isDone }: today's daily backup
+  }
+
+  // Run a job on the file after those already asked for, so two never read and write it at the same time
+  inTurn(job) {
+    const result = this.queue.then(job);
+    this.queue = result.catch(() => {}); // whoever asked for the job handles its error
+    return result;
+  }
+
+  list() {
+    return this.inTurn(async () => (await this.read()).backups);
+  }
+
+  /* Back up settings, the current ones unless given. Resolves once they are
+     in the file and verified; rejects when that failed. */
+  add(reason, settings = this.plugin.settings) {
+    const backup = {
+      savedAt: new Date().toISOString(),
+      reason,
+      version: this.plugin.manifest.version,
+      settings: settingsCopy(settings),
+    };
+    return this.inTurn(() => this.put(backup));
+  }
+
+  async put(backup) {
+    const { backups, text } = await this.read();
+    if (backups.length > 0 && isSameValue(backups[0].settings, backup.settings)) return;
+    const dayOf = ({ savedAt }) => localDay(new Date(savedAt));
+    const isSameDaily = (other) => other.reason === "daily" && dayOf(other) === dayOf(backup);
+    if (backup.reason === "daily" && backups.some(isSameDaily)) return;
+    await this.write([backup, ...backups].slice(0, BACKUPS_MAX), text);
+  }
+
+  // The backups, and the file's text (null: there is no file). A file that cannot be used is set aside first.
+  async read() {
+    let text;
+    try {
+      text = await this.plugin.app.vault.adapter.read(this.path);
+    } catch (error) {
+      // Only a missing file is an empty list: taking an unreadable one for it would overwrite its backups
+      if (error.code === "ENOENT") return { backups: [], text: null };
+      throw error;
+    }
+    const backups = parseBackups(text);
+    if (backups !== null) return { backups, text };
+    await this.setAside();
+    return { backups: [], text: null };
+  }
+
+  async setAside() {
+    const { adapter } = this.plugin.app.vault;
+    const pathOf = (number) => this.path.replace(/\.json$/, `.damaged-${number}.json`);
+    let number = 1;
+    while (await adapter.exists(pathOf(number))) number += 1;
+    await adapter.rename(this.path, pathOf(number));
+    new Notice(
+      `${this.plugin.manifest.name}: the file with the backups of the settings could not be read. It is kept as ${pathOf(number)}, and a new one is started.`
+    );
+  }
+
+  // Write the file and read it back; when it does not hold what was written, its old text (oldText) goes back
+  async write(backups, oldText) {
+    const { adapter } = this.plugin.app.vault;
+    const data = { format: BACKUPS_FORMAT, backups };
+    try {
+      await adapter.write(this.path, JSON.stringify(data, null, 2));
+      const readBack = JSON.parse(await adapter.read(this.path));
+      if (!isSameValue(readBack, data)) throw new Error("the file does not hold what was written");
+    } catch (error) {
+      await this.putBack(oldText);
+      throw error;
+    }
+  }
+
+  async putBack(oldText) {
+    const { adapter } = this.plugin.app.vault;
+    try {
+      if (oldText !== null) await adapter.write(this.path, oldText);
+      else if (await adapter.exists(this.path)) await adapter.remove(this.path);
+    } catch (error) {
+      console.error(`${this.plugin.manifest.name}: could not put the old backups back`, error);
+    }
+  }
+
+  /* Called before every save. The first one of a day that changes a setting
+     backs up the settings as they were before it. "The first" is remembered
+     only while the plugin runs. When the backup fails, the next change of
+     that day tries again, still with those settings. */
+  followSave(settings) {
+    const before = this.lastSaved;
+    this.lastSaved = settingsCopy(settings);
+    if (isSameValue(before, this.lastSaved)) return;
+    const day = localDay(new Date());
+    if (this.daily?.day !== day) this.daily = { day, settings: before, isDone: false };
+    const { daily } = this;
+    if (daily.isDone) return;
+    daily.isDone = true;
+    this.add("daily", daily.settings).catch((error) => {
+      daily.isDone = false;
+      console.error(`${this.plugin.manifest.name}: could not save the daily backup of the settings`, error);
+    });
+  }
+}
+
+// The text of an export file
+function exportText({ manifest, settings }) {
+  const data = {
+    format: EXPORT_FORMAT,
+    plugin: manifest.id,
+    version: manifest.version,
+    exportedAt: new Date().toISOString(),
+    settings: settingsCopy(settings),
+  };
+  return `${JSON.stringify(data, null, 2)}\n`;
+}
+
+/* Read an export file for the plugin with this manifest: { settings,
+   unknownCount }, valid settings and how many in the file this version does
+   not know (left out); or { refusal }, why the file cannot be used. */
+function readExport(text, { id, name }) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    return { refusal: "This file is not JSON, so it holds no settings." };
+  }
+  if (!isPlainObject(data) || typeof data.plugin !== "string" || !Number.isInteger(data.format)) {
+    return { refusal: "This file is not an export of a plugin's settings." };
+  }
+  if (data.plugin !== id) return { refusal: `This file has the settings of ${data.plugin}, not of ${name}.` };
+  if (data.format > EXPORT_FORMAT) return { refusal: `This file was made by a newer version of ${name}. Update the plugin first.` };
+  const raw = isPlainObject(data.settings) ? data.settings : {};
+  const settings = settingsCopy(settingsFrom(raw));
+  // After settingsFrom, which gives a setting saved under an older name its new one
+  const unknownKeys = Object.keys(settings).filter((key) => !isKnownSetting(key));
+  const usedKeys = Object.keys(raw).filter((key) => key !== NOTE_STATE_KEY && !unknownKeys.includes(key));
+  if (usedKeys.length === 0) return { refusal: "This file has no settings in it." };
+  for (const key of unknownKeys) delete settings[key];
+  return { settings, unknownCount: unknownKeys.length };
+}
+
+/* Save a text where the user chooses, in the system's dialog (the one
+   Obsidian opens for its PDF export: electron.remote, internal, 1.16.2
+   app.js). A phone has none: there the file goes into the vault's top
+   folder, under a free name. Returns the path, or null after a Cancel. */
+async function saveTextFile(app, name, text) {
+  const dialog = window.electron?.remote?.dialog;
+  if (dialog?.showSaveDialog) {
+    const { canceled, filePath } = await dialog.showSaveDialog({
+      defaultPath: name,
+      filters: [{ name: "JSON files", extensions: ["json"] }],
+      properties: ["showOverwriteConfirmation"],
+    });
+    if (canceled || !filePath) return null;
+    await require("fs").promises.writeFile(filePath, text, "utf8");
+    return filePath;
+  }
+  const { adapter } = app.vault;
+  let path = name;
+  for (let number = 1; await adapter.exists(path); number += 1) path = name.replace(/\.json$/, ` ${number}.json`);
+  await adapter.write(path, text);
+  return path;
+}
+// ---- end shared: settings-backups ----
+
+// ---- shared: plugin-commands ----
+/* The plugin's commands, each of which can be turned off (2026-12-30). A command turned off is taken out of Obsidian, so it is not
+   in the palette and its shortcut does nothing. Turned on, it is added under
+   the same id, which is how Obsidian's hotkeys file knows it, so a shortcut
+   set there works again; the plugin never touches that file. The commands
+   turned off are the setting disabledCommands. An id in it that no command
+   has stays there and does nothing. */
+class PluginCommands {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.commands = new Map(); // id -> { command, desc }, in the order they were added
+    this.idsInObsidian = new Set(); // the ones turned on
+  }
+
+  // Use it instead of Plugin.addCommand. command: as for that one; desc: one line about it, for the settings
+  add(desc, command) {
+    this.commands.set(command.id, { command, desc });
+    this.follow();
+  }
+
+  // Add and remove commands, so that Obsidian has those that are on
+  follow() {
+    const disabledIds = this.plugin.settings[DISABLED_COMMANDS_KEY];
+    for (const [id, { command }] of this.commands) {
+      const isOn = !disabledIds.includes(id);
+      if (isOn === this.idsInObsidian.has(id)) continue;
+      if (isOn) {
+        this.plugin.addCommand({ ...command }); // a copy: Obsidian writes the full id and name into it
+        this.idsInObsidian.add(id);
+      } else {
+        this.plugin.removeCommand(id);
+        this.idsInObsidian.delete(id);
+      }
+    }
+  }
+
+  nameOf(id) {
+    return this.commands.get(id)?.command.name ?? id;
+  }
+
+  /* The command's shortcut as Obsidian writes it (hotkeyManager is internal,
+     1.16.2 app.js): "" without one, null when it cannot be read */
+  shortcutOf(id) {
+    try {
+      return this.plugin.app.hotkeyManager.printHotkeyForCommand(`${this.plugin.manifest.id}:${id}`) ?? "";
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // Obsidian's Hotkeys settings, showing only this command (openTabById and setQuery are internal, 1.16.2 app.js)
+  openHotkeys(id) {
+    const fullName = `${this.plugin.manifest.name}: ${this.nameOf(id)}`;
+    try {
+      this.plugin.app.setting.openTabById("hotkeys").setQuery(fullName);
+    } catch (error) {
+      new Notice(`Open Settings > Hotkeys and search for "${fullName}".`);
+    }
+  }
+}
+// ---- end shared: plugin-commands ----
+
+// ---- shared: settings-windows ----
+/* The question asked before settings are replaced (2026-12-01 for the
+   reset; 2026-12-30 with the list of changes). An Obsidian Modal, not
+   window.confirm(), so it looks like the rest of the app. options:
+   - title; lines: paragraphs above the list;
+   - changes: from settingChanges, listed as "old value → new value";
+   - confirmText, onConfirm: the button that does it; isWarning: it is red.
+   Cancel, Esc and a click outside close it with no change. */
+class ConfirmWindow extends Modal {
+  constructor(app, options) {
+    super(app);
+    this.options = options;
+  }
+
+  onOpen() {
+    const { title, lines, changes, confirmText, isWarning, onConfirm } = this.options;
+    this.titleEl.setText(title);
+    this.modalEl.addClass(SCROLLABLE_CONTENT_CLASS); // a long list scrolls, the buttons stay in view
+    for (const line of lines) this.contentEl.createEl("p", { text: line });
+    const group = new SettingGroup(this.contentEl).setHeading(changes.length === 1 ? "1 change" : `${changes.length} changes`);
+    for (const { name, from, to } of changes) {
+      group.addSetting((row) => {
+        row.setName(name).setDesc(`${from} → ${to}`);
+        row.descEl.style.overflowWrap = "anywhere"; // a path or an unknown value can be one long word
+      });
+    }
+    const buttonsEl = this.modalEl.createDiv({ cls: "modal-button-container" }); // Obsidian's modal button row
+    buttonsEl.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.close());
+    const confirmEl = buttonsEl.createEl("button", { text: confirmText, cls: isWarning ? WARNING_BUTTON_CLASS : ACCENT_BUTTON_CLASS });
+    confirmEl.addEventListener("click", () => {
+      this.close();
+      onConfirm();
+    });
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+// The saved versions, newest first. onRestore(settings): one was chosen and its changes confirmed.
+class RestoreWindow extends Modal {
+  constructor(plugin, backups, onRestore) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.backups = backups;
+    this.onRestore = onRestore;
+  }
+
+  onOpen() {
+    this.titleEl.setText(`Restore earlier ${this.plugin.manifest.name} settings`);
+    this.modalEl.addClass(SCROLLABLE_CONTENT_CLASS);
+    if (this.backups.length === 0) {
+      this.contentEl.createEl("p", {
+        text: "There is no earlier version yet. One is saved before the first change of a day, and before every reset, import and restore.",
+      });
+      return;
+    }
+    const group = new SettingGroup(this.contentEl);
+    for (const backup of this.backups) group.addSetting((row) => this.drawBackup(row, backup));
+  }
+
+  drawBackup(row, { savedAt, reason, version, settings }) {
+    const restored = settingsCopy(settingsFrom(settings));
+    const changes = settingChanges(this.plugin, this.plugin.settings, restored);
+    const when = new Date(savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    const difference =
+      changes.length === 0 ? "Same as now" : `${changes.length} ${changes.length === 1 ? "setting differs" : "settings differ"} from now`;
+    row.setName(when).setDesc(`${BACKUP_REASONS[reason]}. Version ${version}. ${difference}.`);
+    row.addButton((button) =>
+      button
+        .setButtonText("Restore")
+        .setTooltip(`Restore the settings of ${when}`)
+        .setDisabled(changes.length === 0)
+        .onClick(() => this.ask(when, changes, restored))
+    );
+  }
+
+  ask(when, changes, restored) {
+    new ConfirmWindow(this.app, {
+      title: `Restore the settings of ${when}?`,
+      lines: ["The current settings are backed up first, so you can come back to them the same way."],
+      changes,
+      confirmText: "Restore",
+      onConfirm: () => {
+        this.close();
+        this.onRestore(restored);
+      },
+    }).open();
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+// ---- end shared: settings-windows ----
+
+// ---- shared: explorer-row ----
+/* A row of the file explorer for the settings' examples (2026-12-30): the elements Obsidian makes, with its classes (1.16.2
+   app.js), so the CSS of the theme and of the tweaks draws it as a real
+   one. path: its data-path, by which CSS finds it; depth: how many
+   folders it is in. */
+function addExplorerRow(parentEl, path, name, { isFolder = false, depth = 0 } = {}) {
+  const kind = isFolder ? "folder" : "file";
+  const rowEl = parentEl
+    .createDiv({ cls: `tree-item nav-${kind}` })
+    .createDiv({ cls: `tree-item-self nav-${kind}-title`, attr: { "data-path": path } });
+  rowEl.style.paddingInlineStart = `calc(var(--size-4-6) + ${depth} * var(--size-4-4))`;
+  if (isFolder) setIcon(rowEl.createDiv({ cls: "tree-item-icon collapse-icon" }), "right-triangle");
+  rowEl.createDiv({ cls: `tree-item-inner nav-${kind}-title-content`, text: name });
+}
+// ---- end shared: explorer-row ----
+
+// ---- shared: sample-note ----
+/* A note in Reading view, to be filled by fillSampleNote; returns its view
+   element. A tab's element (.workspace-leaf) goes around it, since the side
+   margins of a note are set only inside one; what makes that element fill a
+   tab is taken back here. */
+function createSampleNote(parentEl) {
+  const leafEl = parentEl.createDiv({ cls: "workspace-leaf" });
+  Object.assign(leafEl.style, { display: "block", height: "auto", overflow: "visible", backgroundColor: "transparent" });
+  leafEl.style.setProperty("contain", "none", "important"); // app.css has contain: strict !important
+  const viewEl = leafEl.createDiv({ cls: "markdown-preview-view markdown-rendered" });
+  // The box has its own space around the note; the text a little smaller than in a note, so more of it fits
+  Object.assign(viewEl.style, {
+    height: "auto",
+    paddingBlock: "0",
+    scrollbarGutter: "auto",
+    fontSize: "calc(var(--font-text-size) * 0.875)",
+  });
+  return viewEl;
+}
+
+/* Put rendered blocks into a sample note, each in a <div class="el-p">,
+   "el-ul"..., as Reading view does: the space between two blocks depends on
+   it. Before them, the empty element Reading view starts with, which
+   takes the space above the first block away. */
+function fillSampleNote(viewEl, blockEls) {
+  const sectionEl = createDiv({ cls: "markdown-preview-section" });
+  sectionEl.createDiv({ cls: "markdown-preview-pusher" });
+  for (const blockEl of blockEls) sectionEl.createDiv({ cls: `el-${blockEl.tagName.toLowerCase()}` }).append(blockEl);
+  viewEl.replaceChildren(sectionEl);
+}
+// ---- end shared: sample-note ----
+
+// ---- shared: rendered-sample ----
+/* A sample note's Markdown rendered by Obsidian (MarkdownRenderer, public
+   API), so the post-processors run on it as on any note, other plugins'
+   too. Returns its blocks, for fillSampleNote, and the component that holds
+   what the renderer attached to them: unload it when they go. */
+const SAMPLE_NOTE_PATH = "Example.md"; // a note in no folder
+
+async function renderSampleBlocks(app, markdown) {
+  const component = new Component();
+  component.load();
+  const renderedEl = createDiv();
+  try {
+    await MarkdownRenderer.render(app, markdown, renderedEl, SAMPLE_NOTE_PATH, component);
+  } catch (error) {
+    component.unload();
+    throw error;
+  }
+  return { blockEls: [...renderedEl.children], component };
+}
+// ---- end shared: rendered-sample ----
+
+// ---- shared: preview-dialog ----
+/* The windows that pick a color (2026-12-30), laid out so the effect
+   of a choice shows before it is saved: on the left a "Live preview" in an
+   outlined box, on the right the settings, in boxes under short headings,
+   and the buttons at the bottom. The preview is always whole: in a low
+   window it gets smaller, and only the settings scroll (fitPreviewDialog).
+   In a narrow window or on a phone the columns do not fit side by
+   side and wrap, the preview first.
+
+   ColorWindow is the whole window for one color, addColorButton a button
+   that opens it, ColorSettings the rows inside it, for a window that asks
+   for more than a color. */
+const PREVIEW_DIALOG_WIDTH = "720px"; // Obsidian's --dialog-max-width still keeps it inside the window
+const PREVIEW_DIALOG_COLUMN_WIDTH = "260px"; // columns that would get narrower wrap
+const PREVIEW_ZOOM_STEP = 0.05; // the preview is tried smaller by this much until it fits
+const PREVIEW_ZOOM_MIN = 0.5; // smaller cannot be read: from here on the window scrolls
+const ACCENT_BUTTON_CLASS = "mod-cta"; // Obsidian's accent button (1.15.1 app.css)
+const LEFT_BUTTON_CLASS = "mod-secondary"; // at the other end of the button row (1.16.2 app.css)
+const SCROLLABLE_CONTENT_CLASS = "mod-scrollable-content"; // a tall preview scrolls, the buttons stay in view (1.16.2 app.css)
+const COLOR_START = "#d8cc96"; // where the color settings start when there is neither a value nor a default
+const COLOR_TEXT_WIDTH = "8em"; // the text field of a color: "#rrggbb" and a little more
+const CUSTOM_COLOR_ID = "custom..."; // the choice beside the presets; no CSS color or preset is called so
+const INVALID_COLOR_TEXT = "Not a CSS color. Examples: #d8cc96, teal, rgb(200, 120, 120)";
+
+// Lay out a modal; returns the two elements to fill: the preview and the settings (a SettingGroup per box)
+function layOutPreviewDialog(modal) {
+  modal.modalEl.addClass(SCROLLABLE_CONTENT_CLASS);
+  modal.modalEl.style.width = PREVIEW_DIALOG_WIDTH;
+  const columnsEl = modal.contentEl.createDiv();
+  Object.assign(columnsEl.style, { display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: "var(--size-4-4)" });
+  const addColumn = () => {
+    const columnEl = columnsEl.createDiv();
+    Object.assign(columnEl.style, { flex: `1 1 ${PREVIEW_DIALOG_COLUMN_WIDTH}`, minWidth: "0" });
+    return columnEl;
+  };
+  const previewColumnEl = addColumn();
+  const previewBoxEl = new SettingGroup(previewColumnEl).setHeading("Live preview").listEl;
+  outlinePreviewBox(previewBoxEl);
+  const previewEl = previewBoxEl.createDiv();
+  previewEl.style.padding = "var(--size-4-4)";
+  const settingsEl = addColumn();
+  // In a microtask: by then the window is on the page and filled
+  Promise.resolve().then(() => fitPreviewDialog(modal, { columnsEl, previewColumnEl, previewEl, settingsEl }));
+  return { previewEl, settingsEl };
+}
+
+/* Keep the whole preview in view (2026-12-30): with the columns side
+   by side and more in them than the window has room for, the preview is
+   drawn smaller and the settings scroll in their own column. Follows the
+   size of the window, of the preview and of the settings until the window
+   closes. */
+function fitPreviewDialog({ containerEl, contentEl }, { columnsEl, previewColumnEl, previewEl, settingsEl }) {
+  if (!contentEl.isConnected) return; // closed at once
+  const fit = () => {
+    const { scrollTop } = settingsEl; // lost while the column is not limited
+    previewEl.style.zoom = "";
+    Object.assign(settingsEl.style, { maxHeight: "", overflowY: "", paddingInlineEnd: "" });
+    const isSideBySide = settingsEl.getBoundingClientRect().top < previewColumnEl.getBoundingClientRect().bottom;
+    const { paddingTop, paddingBottom } = contentEl.win.getComputedStyle(contentEl);
+    const room = Math.floor(contentEl.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom));
+    if (!isSideBySide || columnsEl.offsetHeight <= room) return;
+    if (settingsEl.offsetHeight > room) {
+      Object.assign(settingsEl.style, { maxHeight: `${room}px`, overflowY: "auto", paddingInlineEnd: "var(--size-4-2)" });
+      settingsEl.scrollTop = scrollTop;
+    }
+    let zoom = 1;
+    while (previewColumnEl.offsetHeight > room && zoom > PREVIEW_ZOOM_MIN) {
+      zoom -= PREVIEW_ZOOM_STEP;
+      previewEl.style.zoom = String(zoom);
+    }
+  };
+  const observer = new contentEl.win.ResizeObserver(() => {
+    if (contentEl.isConnected) fit();
+    else observer.disconnect();
+  });
+  // containerEl covers the whole window, so it follows its size
+  for (const el of [containerEl, previewEl, settingsEl]) observer.observe(el);
+  fit(); // a covered window gets no call from the observer
+}
+
+/* Two elements to draw in, { light, dark }, each in a box that looks like
+   Obsidian in that mode, whichever it is in now. The theme sets its variables on <body> and .theme-light or
+   .theme-dark, and most of them are worked out on <body>, so a <div> with
+   the class would keep the other mode's text and background. Each box is
+   therefore a <body> element of its own, which every such rule matches;
+   document.body stays the page's. Its inline style has the user's accent
+   color and font size. */
+function addModeBoxes(previewEl) {
+  const pageBodyEl = previewEl.doc.body;
+  Object.assign(previewEl.style, { display: "grid", gap: "var(--size-4-2)" });
+  const addBox = (mode, name) => {
+    previewEl.createDiv({ cls: "setting-item-description", text: name });
+    const boxEl = previewEl.createEl("body");
+    boxEl.className = pageBodyEl.className;
+    boxEl.classList.remove("theme-light", "theme-dark");
+    boxEl.classList.add(`theme-${mode}`);
+    boxEl.style.cssText = pageBodyEl.style.cssText;
+    // What app.css gives the page's body as the root of the window
+    Object.assign(boxEl.style, {
+      position: "relative",
+      contain: "none",
+      width: "auto",
+      height: "auto",
+      minWidth: "0",
+      overflow: "hidden",
+      padding: "var(--size-4-3)",
+      border: "1px solid var(--background-modifier-border)",
+      borderRadius: "var(--radius-m)",
+    });
+    return boxEl.createDiv(); // a plain element to draw in, without what themes give <body>
+  };
+  return { light: addBox("light", "Light mode"), dark: addBox("dark", "Dark mode") };
+}
+
+/* The rows that choose a color value: the color, or one for light and one
+   for dark mode, and its strength. options:
+   - value: the saved color value; null or an invalid one: the default;
+   - defaultColor: the color value used without one; with it, a button on
+     the heading goes back to the default. Left out: there is no default;
+   - presets: id -> { name, css }, offered in a dropdown;
+   - hasStrength: false leaves the strength row out (a saved one is kept);
+   - modeBoxes: from addModeBoxes, where each mode's colors are read;
+   - onChange(css): called with the CSS color after every change.
+   css and value give the choice at any time; value is null on the default. */
+class ColorSettings {
+  constructor(parentEl, { value, defaultColor, presets = {}, hasStrength = true, modeBoxes, onChange }) {
+    this.presets = presets;
+    this.modeBoxes = modeBoxes;
+    this.onChange = onChange;
+    this.defaultParts = colorParts(defaultColor, presets); // null: there is no default
+    this.draft = colorParts(value, presets) ?? this.startParts();
+    this.isSplit = this.draft.light !== this.draft.dark; // one color per mode
+    this.invalidFields = new Set(); // the fields whose text is no color
+    const group = new SettingGroup(parentEl).setHeading("Color");
+    this.rowsEl = group.listEl;
+    this.addRows(group, hasStrength);
+    this.showDraft();
+  }
+
+  startParts() {
+    return { ...(this.defaultParts ?? colorParts(COLOR_START)) };
+  }
+
+  get css() {
+    return colorCss(this.draft, this.presets);
+  }
+
+  get isDefault() {
+    return this.defaultParts !== null && colorCss(this.defaultParts, this.presets) === this.css;
+  }
+
+  get value() {
+    return this.isDefault ? null : shortColorValue(this.draft);
+  }
+
+  get isValid() {
+    return this.invalidFields.size === 0;
+  }
+
+  addRows(group, hasStrength) {
+    if (this.defaultParts !== null) {
+      group.addExtraButton((button) => {
+        this.defaultButton = button;
+        button.setIcon(RESET_ICON).setTooltip("Back to the default color").onClick(() => this.backToDefault());
+      });
+    }
+    this.fields = [
+      this.addField(group, "base", "Color"),
+      this.addField(group, "light", "In light mode"),
+      this.addField(group, "dark", "In dark mode"),
+    ];
+    group.addSetting((row) =>
+      row.setName("Separate light and dark colors").addToggle((toggle) => {
+        this.splitToggle = toggle;
+        toggle.setValue(this.isSplit).onChange((isSplit) => this.setSplit(isSplit));
+      })
+    );
+    if (!hasStrength) return;
+    group.addSetting((row) =>
+      row.setName("Strength").addSlider((slider) => {
+        this.strengthSlider = slider;
+        slider
+          .setLimits(0, COLOR_FULL_STRENGTH, 1)
+          .setValue(this.draft.strength)
+          .setDisplayFormat((percent) => sliderText({ unit: "%" }, percent))
+          .setInstant(true)
+          .onChange((percent) => {
+            if (percent === this.draft.strength) return;
+            this.draft.strength = percent;
+            this.changed();
+          });
+      })
+    );
+  }
+
+  // One color of the draft (part: base, light or dark): the presets, a text field for any CSS color, a picker
+  addField(group, part, name) {
+    const field = { part };
+    group.addSetting((row) => {
+      field.row = row.setName(name);
+      if (Object.keys(this.presets).length > 0) {
+        const names = Object.entries(this.presets).map(([id, preset]) => [id, preset.name]);
+        row.addDropdown((dropdown) => {
+          field.presetEl = dropdown.selectEl;
+          dropdown
+            .addOptions({ ...Object.fromEntries(names), [CUSTOM_COLOR_ID]: "Custom" })
+            // Custom starts from the preset's color, which the picker shows
+            .onChange((id) => this.setColor(field, id === CUSTOM_COLOR_ID ? field.pickerEl.value : id));
+        });
+      }
+      row.addText((text) => {
+        field.textEl = text.inputEl;
+        text.inputEl.style.width = COLOR_TEXT_WIDTH;
+        text.inputEl.setAttribute("aria-label", `${name}: CSS color`);
+        text.onChange((color) => this.setColor(field, color));
+      });
+      addLiveColorPicker(row, COLOR_START, (color) => this.setColor(field, color));
+      field.pickerEl = row.controlEl.querySelector('input[type="color"]');
+    });
+    return field;
+  }
+
+  setColor(field, color) {
+    const isValid = colorParts(color, this.presets) !== null;
+    this.markField(field, isValid);
+    if (!isValid) return;
+    this.draft[field.part] = color.trim();
+    if (field.part === "base") this.useBaseInBothModes();
+    this.changed();
+  }
+
+  markField(field, isValid) {
+    field.row.setErrorMessage(isValid ? null : INVALID_COLOR_TEXT);
+    if (isValid) this.invalidFields.delete(field);
+    else this.invalidFields.add(field);
+  }
+
+  useBaseInBothModes() {
+    this.draft.light = this.draft.base;
+    this.draft.dark = this.draft.base;
+  }
+
+  setSplit(isSplit) {
+    if (isSplit === this.isSplit) return;
+    this.isSplit = isSplit;
+    this.useBaseInBothModes();
+    this.redraw();
+  }
+
+  backToDefault() {
+    this.draft = this.startParts();
+    this.isSplit = this.draft.light !== this.draft.dark;
+    this.redraw();
+  }
+
+  // Other rows show now: an error in a hidden one would block Save
+  redraw() {
+    for (const field of this.fields) this.markField(field, true);
+    this.changed();
+  }
+
+  changed() {
+    this.showDraft();
+    this.onChange(this.css);
+  }
+
+  /* Only the rows in use are in the box, at its top: a hidden first row would
+     leave the divider of the next one at the edge */
+  placeFields() {
+    const isUsed = ({ part }) => (part === "base") !== this.isSplit;
+    const isInBox = ({ row }) => row.settingEl.parentElement === this.rowsEl;
+    if (this.fields.every((field) => isInBox(field) === isUsed(field))) return; // moving a row would take its focus
+    for (const { row } of this.fields) row.settingEl.remove();
+    this.rowsEl.prepend(...this.fields.filter(isUsed).map(({ row }) => row.settingEl));
+  }
+
+  // Bring the rows in line with the draft; a field being typed in, or with an invalid text, keeps its text
+  showDraft() {
+    this.placeFields();
+    for (const field of this.fields) {
+      const { part, presetEl, textEl, pickerEl } = field;
+      const color = this.draft[part];
+      const isPreset = Object.hasOwn(this.presets, color);
+      if (presetEl) presetEl.value = isPreset ? color : CUSTOM_COLOR_ID;
+      textEl.toggle(!isPreset);
+      if (!textEl.isActiveElement() && !this.invalidFields.has(field)) textEl.value = color;
+      const resolved = resolveCssColor(this.modeBoxes[part] ?? this.rowsEl, colorCss(color, this.presets));
+      if (resolved) pickerEl.value = resolved.hex;
+    }
+    this.defaultButton?.setDisabled(this.isDefault);
+    // setValue calls onChange, which returns at once for the value it already has
+    this.splitToggle.setValue(this.isSplit);
+    this.strengthSlider?.setValue(this.draft.strength);
+  }
+}
+
+/* The window for one color. Nothing reaches the plugin before Save; Cancel,
+   Esc and a click outside only close it. options: those of ColorSettings
+   (value, defaultColor, presets, hasStrength) and
+   - title: the window's title;
+   - drawPreview(boxEl): draws the sample in one of the two mode boxes and
+     returns { show, release }. show(css) shows the sample in a CSS color, at
+     the start and on every change; a canvas gets its numbers from
+     resolveCssColor(boxEl, css). release, optional, frees what the sample
+     holds outside its elements. The sample's CSS must reach only the sample;
+   - onSave(value): the color value to save, null for the default;
+   - removeText, onRemove: a red button that removes the thing itself. */
+class ColorWindow extends Modal {
+  constructor(app, options) {
+    super(app);
+    this.options = options;
+    this.samples = []; // what drawPreview returned, one per mode
+  }
+
+  onOpen() {
+    const { title, drawPreview, onSave, removeText, onRemove, ...colorOptions } = this.options;
+    this.titleEl.setText(title);
+    const { previewEl, settingsEl } = layOutPreviewDialog(this);
+    const modeBoxes = addModeBoxes(previewEl);
+    this.samples = [modeBoxes.light, modeBoxes.dark].map((boxEl) => drawPreview(boxEl));
+    const show = (css) => {
+      for (const sample of this.samples) sample.show(css);
+    };
+    const settings = new ColorSettings(settingsEl, { ...colorOptions, modeBoxes, onChange: show });
+    show(settings.css);
+
+    const remove = () => {
+      this.close();
+      onRemove();
+    };
+    const save = () => {
+      if (!settings.isValid) return; // the field says why
+      this.close();
+      onSave(settings.value);
+    };
+    addDialogButtons(this, { removeText, onRemove: onRemove ? remove : null, onSave: save });
+  }
+
+  onClose() {
+    for (const sample of this.samples) sample.release?.();
+    this.samples = [];
+    this.contentEl.empty();
+  }
+}
+
+/* A swatch on a settings row that opens the window. options: ColorWindow's;
+   onSave is called after the swatch has taken the new color. */
+function addColorButton(row, app, options) {
+  const { title, defaultColor, presets } = options;
+  let { value } = options;
+  const buttonEl = row.controlEl.createEl("button", { attr: { "aria-label": title } });
+  Object.assign(buttonEl.style, {
+    flex: "none",
+    width: "var(--size-4-8)",
+    height: "var(--size-4-6)",
+    padding: "0",
+    border: "1px solid var(--background-modifier-border-hover)",
+    boxShadow: "none",
+  });
+  const paint = () => {
+    buttonEl.style.background = colorCss(value, presets) ?? colorCss(defaultColor, presets) ?? "transparent";
+  };
+  paint();
+  const onSave = (picked) => {
+    value = picked;
+    paint();
+    options.onSave(picked);
+  };
+  buttonEl.addEventListener("click", () => new ColorWindow(app, { ...options, value, onSave }).open());
+}
+
+// The button row: Cancel and Save, and on the left Remove, when there is something to remove
+function addDialogButtons(modal, { removeText, onRemove, onSave }) {
+  const buttonsEl = modal.modalEl.createDiv({ cls: "modal-button-container" }); // Obsidian's modal button row
+  const addButton = (text, cls, onClick) => buttonsEl.createEl("button", { text, cls }).addEventListener("click", onClick);
+  if (onRemove) addButton(removeText, `${WARNING_BUTTON_CLASS} ${LEFT_BUTTON_CLASS}`, onRemove);
+  addButton("Cancel", "mod-cancel", () => modal.close());
+  addButton("Save", ACCENT_BUTTON_CLASS, onSave);
+}
+// ---- end shared: preview-dialog ----
 
 /* ---- Hyphenation: patterns and Liang's algorithm (see the header) ---- */
 
@@ -981,6 +2946,16 @@ const CSS_ALIGN = (settings) => settings.textAlign !== "justified" ? `
 }
 `;
 
+/* The notes left out on the page Not justified (NoteExclusions): what
+   CSS_ALIGN justifies starts at the left again. One class more than its
+   selectors, so it wins over them. */
+const CSS_NOT_JUSTIFIED = () => `
+.${NOT_JUSTIFIED_CLASS} .markdown-preview-view p,
+.${NOT_JUSTIFIED_CLASS} .markdown-preview-view li {
+  text-align: start;
+}
+`;
+
 /* Wider text, smaller side margins (2026-11-06). Obsidian 1.15.0 app.css
    defaults: --file-line-width 700px (readable line length) and --file-margins
    32px (20px in split panes). Here, a little wider: 750px of text and 28px
@@ -997,23 +2972,144 @@ body .workspace-leaf .markdown-source-view.mod-cm6 .cm-scroller {
 }
 `;
 
+/* Figure beside the text, as in the handwritten notes (2026-11-04). Reading
+   view only: in editing view figures stay full width (the caption is a
+   separate line there and cannot float with its figure).
+   In a note: ![[fig.svg|left]] or ![[fig.svg|right]], caption on the next line.
+
+   Reading view wraps every block in its own div inside
+   .markdown-preview-section. The figure's div stays in flow at height 0 and
+   clears the earlier figures, so the figure and the text after it start at
+   the same height (the text sits beside its own drawing, not beside the
+   previous one); the paragraph inside floats, and the next blocks wrap.
+   Inside a callout, float the paragraph holding the figure. */
+const CSS_SIDE_FIGURES = (settings) => `
+.markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="left"]),
+.markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="right"]) {
+  clear: both;
+  height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="left"]) > p,
+.markdown-preview-view .callout-content > p:has(.internal-embed[alt="left"]) {
+  float: left;
+  clear: left;
+  width: ${settings.figWidth}%;
+  margin: 0.2em ${settings.figGap}em 0.8em 0;
+}
+
+.markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="right"]) > p,
+.markdown-preview-view .callout-content > p:has(.internal-embed[alt="right"]) {
+  float: right;
+  clear: right;
+  width: ${settings.figWidth}%;
+  margin: 0.2em 0 0.8em ${settings.figGap}em;
+}
+
+.markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="left"]) img,
+.markdown-preview-section > div:not(:has(.callout)):has(.internal-embed[alt="right"]) img,
+.markdown-preview-view .callout-content > p:has(.internal-embed[alt="left"]) img,
+.markdown-preview-view .callout-content > p:has(.internal-embed[alt="right"]) img {
+  width: 100%;
+}
+
+/* Every other block is its own formatting context: beside a figure it
+   narrows to the free width, and a block that cannot fit there (a wide
+   formula) moves below the figure instead of running over it. */
+.markdown-preview-section > div[class*="el-"]:not(:has(.internal-embed[alt="left"])):not(:has(.internal-embed[alt="right"])),
+.markdown-preview-view .callout-content > :not(p:has(.internal-embed[alt])) {
+  display: flow-root;
+  min-width: min-content;
+}
+
+/* A callout holds its own floated figure. */
+.markdown-preview-view .callout-content {
+  display: flow-root;
+}
+
+/* Blocks that must start below the figure. */
+.markdown-preview-section > div:has(> h1, > h2, > h3, > h4, > hr, > .callout) {
+  clear: both;
+}
+`;
+
 /* Subtle callouts (both views): every callout in paler colours (2026-12-22; until then only the two gray types below), and worked
    examples and (!) remarks in gray instead of Obsidian's purple and cyan.
 
-   Obsidian 1.15.1 app.css colours a callout from --callout-color, a CSS
+   Obsidian 1.16.2 app.css colours a callout from --callout-color, a CSS
    colour per type: background color-mix(... 10%, transparent), title and
-   icon the full colour, no border (--callout-border-width: 0px). Here the
+   icon the full colour, a border of 1px at 5% of the colour. Here the
    background takes calloutBg % of the colour and the title and icon
    calloutTitle % of it, the rest Obsidian's muted text colour. The gray
    used to be written as "150, 155, 162", an RGB triplet: not a valid colour
    for color-mix, so the title only looked gray by falling back to the text
    colour. The padding is made even on both sides (below). .export/md2pdf.py
-   (CALLOUT, CALLOUT_*_PCT) prints the same
-   colours with the same default percentages: change both together. */
+   (CALLOUT, CALLOUT_*_PCT) prints the default
+   colours with the same default percentages: change both together. It knows
+   nothing of the colours changed in the settings (calloutColors), nor of
+   the corners and the border (calloutShapeRules).
+
+   Obsidian's built-in types (2026-12-30), each with the other names
+   it answers to and its colour here, all read in 1.16.2 app.css.
+   settings.calloutColors holds a colour value for each type that was
+   changed; the two strengths apply to it as to the others. */
+const CALLOUT_GRAY = "rgb(150, 155, 162)";
+const CALLOUT_TYPES = [
+  { type: "note", aliases: [], color: "var(--callout-default)" },
+  { type: "abstract", aliases: ["summary", "tldr"], color: "var(--callout-summary)" },
+  { type: "info", aliases: [], color: "var(--callout-info)" },
+  { type: "todo", aliases: [], color: "var(--callout-todo)" },
+  { type: "important", aliases: [], color: CALLOUT_GRAY },
+  { type: "tip", aliases: ["hint"], color: "var(--callout-tip)" },
+  { type: "success", aliases: ["check", "done"], color: "var(--callout-success)" },
+  { type: "question", aliases: ["help", "faq"], color: "var(--callout-question)" },
+  { type: "warning", aliases: ["caution", "attention"], color: "var(--callout-warning)" },
+  { type: "failure", aliases: ["fail", "missing"], color: "var(--callout-fail)" },
+  { type: "danger", aliases: ["error"], color: "var(--callout-error)" },
+  { type: "bug", aliases: [], color: "var(--callout-bug)" },
+  { type: "example", aliases: [], color: CALLOUT_GRAY },
+  { type: "quote", aliases: ["cite"], color: "var(--callout-quote)" },
+];
+const capitalized = (word) => word[0].toUpperCase() + word.slice(1);
+const CALLOUT_COLORS_KEY = "calloutColors";
+
+// The rules of the callout types with a colour of their own; "" when none was changed
+const calloutColorRules = (settings) =>
+  CALLOUT_TYPES.map(({ type, aliases }) => {
+    const color = colorCss(settings[CALLOUT_COLORS_KEY]?.[type]);
+    if (color === null) return "";
+    const selectors = [type, ...aliases].map((name) => `.callout[data-callout="${name}"]`);
+    return `\n${selectors.join(",\n")} {\n  --callout-color: ${color};\n}\n`;
+  }).join("");
+
+/* The corners and the border. The defaults are what 1.16.2 app.css gives a
+   callout: --callout-radius = --radius-m, 8px; --callout-border-width =
+   --border-width, 1px (.5px on some phones), at --callout-border-opacity .05.
+   On its default a setting adds no rule, so Obsidian's value stays, phones
+   and themes included. Any other width draws the border in the callout's full
+   colour. */
+const CALLOUT_RADIUS_DEFAULT = 8; // px
+const CALLOUT_BORDER_WIDTH_DEFAULT = 1; // px
+
+// The rules of a changed corner radius or border width; "" when both are on their defaults
+const calloutShapeRules = ({ calloutRadius, calloutBorderWidth }) => {
+  let rules = "";
+  if (calloutRadius !== CALLOUT_RADIUS_DEFAULT) {
+    // .cm-callout: the box around it in Live Preview, whose hover outline has the same corners (1.16.2 app.css)
+    rules += `\n.callout,\n.cm-callout {\n  --callout-radius: ${calloutRadius}px;\n}\n`;
+  }
+  if (calloutBorderWidth !== CALLOUT_BORDER_WIDTH_DEFAULT) {
+    rules += `\n.callout {\n  --callout-border-width: ${calloutBorderWidth}px;\n  --callout-border-opacity: 1;\n}\n`;
+  }
+  return rules;
+};
+
 const CSS_SUBTLE_CALLOUTS = (settings) => `
 .callout[data-callout="example"],
 .callout[data-callout="important"] {
-  --callout-color: rgb(150, 155, 162);
+  --callout-color: ${CALLOUT_GRAY};
 }
 
 .callout {
@@ -1027,7 +3123,7 @@ const CSS_SUBTLE_CALLOUTS = (settings) => `
 .callout-icon .svg-icon {
   color: color-mix(in oklch, var(--callout-color) ${settings.calloutTitle}%, var(--text-muted));
 }
-`;
+${calloutColorRules(settings)}${calloutShapeRules(settings)}`;
 
 /* Status bar on Android (2026-12-22): Obsidian 1.15.1 builds the
    status bar on every platform (app.js creates the .status-bar element
@@ -1099,31 +3195,41 @@ const CSS_CALLOUT_NO_SCROLL = () => `
      cm-property there, so CodeColors marks such a name followed by "("
      with CODE_CALL_CLASS, which also sets --code-property for a token
      span around it (that span's own rule would win over a plain color). */
-/* The palette's roles. Each is a text field under the "Custom colors"
-   toggle, whose default is the theme's color, so Reset gives the theme
-   back. While that toggle is off, or a field holds no valid CSS color, the
-   theme's color is used. */
+/* The palette's roles. Each is a color under the "Custom colors" toggle.
+   While that toggle is off, or a role is on its default or holds no valid
+   color, the theme's color is used: `default` in dark mode and `light` in
+   light mode (2026-12-30: the dark palette was pale on white). A
+   light color is the dark one's hue, darkened until its contrast on
+   Obsidian's light code background (#fafafa) is at least 5.5 to 1, 7 for
+   plain text and 10 for parameters, the brightest ones in dark mode too.
+   Comments have 5.8 as they are. */
 const CODE_COLOR_ROLES = [
-  { role: "keyword", key: "codeColorKeyword", name: "Keywords, #include, macros, built-in types", default: "#dfa0e6" },
-  { role: "func", key: "codeColorFunction", name: "Function names and calls", default: "#95c6f2" },
-  { role: "string", key: "codeColorString", name: "Strings and their escapes", default: "#9fb585" },
-  { role: "variable", key: "codeColorVariable", name: "Variables, members, properties", default: "#eca88a" },
-  { role: "parameter", key: "codeColorParameter", name: "Parameters", default: "#dcdad8" },
-  { role: "type", key: "codeColorType", name: "Types, classes, namespaces", default: "#9ccbb6" },
-  { role: "value", key: "codeColorValue", name: "Numbers and constants", default: "#e9be74" },
-  { role: "plain", key: "codeColorPlain", name: "Plain text, operators, brackets, punctuation", default: "#abb2bf" },
+  { role: "keyword", key: "codeColorKeyword", name: "Keywords, #include, macros, built-in types", default: "#dfa0e6", light: "#8a5091" },
+  { role: "func", key: "codeColorFunction", name: "Function names and calls", default: "#95c6f2", light: "#296a9e" },
+  { role: "string", key: "codeColorString", name: "Strings and their escapes", default: "#9fb585", light: "#526e26" },
+  { role: "variable", key: "codeColorVariable", name: "Variables, members, properties", default: "#eca88a", light: "#9a5332" },
+  { role: "parameter", key: "codeColorParameter", name: "Parameters", default: "#dcdad8", light: "#413f3e" },
+  { role: "type", key: "codeColorType", name: "Types, classes, namespaces", default: "#9ccbb6", light: "#017454" },
+  { role: "value", key: "codeColorValue", name: "Numbers and constants", default: "#e9be74", light: "#865f04" },
+  { role: "plain", key: "codeColorPlain", name: "Plain text, operators, brackets, punctuation", default: "#abb2bf", light: "#505661" },
   { role: "comment", key: "codeColorComment", name: "Comments (also italic)", default: "#5c6370" },
 ];
-const CODE_CUSTOM_COLORS_KEY = "codeColorsCustom"; // the toggle that turns the fields on
+const CODE_CUSTOM_COLORS_KEY = "codeColorsCustom"; // the toggle that turns the roles' own colors on
 
-// role -> CSS color: the field's value while custom colors are on and the value is valid, else the theme's
+// A role's theme color as a color value
+const codeThemeColor = ({ default: dark, light = dark }) => ({ base: dark, light });
+
+/* role -> CSS color: the saved one while custom colors are on and it is
+   valid, else the theme's. The saved text of an untouched role is its
+   `default`, which stands for the theme's color in both modes. */
 const codePalette = (settings) =>
   Object.fromEntries(
-    CODE_COLOR_ROLES.map(({ role, key, default: themeColor }) => {
-      const custom = settings[CODE_CUSTOM_COLORS_KEY] ? String(settings[key] ?? "").trim() : "";
-      return [role, custom && CSS.supports("color", custom) ? custom : themeColor];
+    CODE_COLOR_ROLES.map((colorRole) => {
+      const custom = settings[CODE_CUSTOM_COLORS_KEY] ? savedColor(settings, colorRole) : null;
+      return [colorRole.role, colorCss(custom) ?? colorCss(codeThemeColor(colorRole))];
     })
   );
+
 /* The languages with a toggle: key (its setting), id (the editor's line
    class), and the fence names (```cpp) that belong to it, lowercase. The
    list: the owner's (Python, C/C++, Java, JavaScript, LaTeX, Bash) plus the
@@ -1215,9 +3321,8 @@ const CSS_CODE_COLORS = (language, settings) => {
    flow, so the text, its spacing and its margins do not move; right: 100%
    puts it just left of the paragraph's box, plus the gap. position:
    relative on the paragraph only anchors the number (no offsets, so it
-   moves nothing). The line height is scaled by the font-size ratio so the
-   smaller digits sit on the paragraph's first line. */
-const PARA_FONT_SCALE = 0.75; // number size relative to the paragraph text
+   moves nothing). The line height is divided by the font-size ratio
+   (paraNumberSize), so digits of any size sit on the paragraph's first line. */
 const CSS_PARAGRAPH_NUMBERS = (settings) => `
 .interface-tweaks-para-numbers-on .markdown-preview-view p[data-para],
 .interface-tweaks-para-numbers-on .markdown-source-view.is-live-preview .cm-line[data-para] {
@@ -1231,8 +3336,8 @@ const CSS_PARAGRAPH_NUMBERS = (settings) => `
   top: 0;
   right: 100%;
   margin-right: ${settings.paraNumberGap}em;
-  font-size: ${PARA_FONT_SCALE}em;
-  line-height: calc(var(--line-height-normal) * 1em / ${PARA_FONT_SCALE});
+  font-size: ${settings.paraNumberSize / 100}em;
+  line-height: calc(var(--line-height-normal) * 1em / ${settings.paraNumberSize / 100});
   font-weight: 300;
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
@@ -1245,22 +3350,20 @@ const CSS_PARAGRAPH_NUMBERS = (settings) => `
 `;
 
 /* Hidden properties (2026-12-09): the properties named in a
-   comma-separated list disappear from the Properties block of every note;
+   list disappear from the Properties block of every note;
    they stay in the file, so scripts still read them. Obsidian marks each
    property row with data-property-key set to the key in lowercase
    (.metadata-property, Obsidian 1.15.1 app.js), so each key gets one
    attribute selector, lowercased the same way. */
 
 // ---- shared: css-string ----
-// A key as the inside of a double-quoted CSS string: a backslash or a quote would end it early
-const cssStringContent = (text) => text.replace(/[\\"]/g, "\\$&");
+// A text as the inside of a double-quoted CSS string: a backslash, a quote or a line break would end it early
+const cssStringContent = (text) =>
+  text.replace(/[\\"]/g, "\\$&").replace(/[\n\r\f]/g, (char) => `\\${char.charCodeAt(0).toString(16)} `);
 // ---- end shared: css-string ----
 
 const CSS_HIDDEN_PROPERTIES = (settings) => {
-  const keys = String(settings.hiddenPropertyKeys || "")
-    .split(",")
-    .map((key) => key.trim().toLowerCase())
-    .filter(Boolean);
+  const keys = settings.hiddenPropertyKeys.map((key) => key.toLowerCase());
   // An empty list must give no CSS: a rule with no selector would be invalid
   if (keys.length === 0) return "";
   const selectors = keys.map(
@@ -1385,17 +3488,22 @@ const CSS_GIT_MENU = () =>
 }
 `;
 
+const ACCENT_COLOR = "var(--interactive-accent)"; // as viewportFrameRules writes it
+
 /* Viewport marker in PDF thumbnails (2026-12-01): the look of the marker
    class PdfViewportMarkers (end of file) puts in a thumbnail. Its position
    and size come from the code, in % of the thumbnail. A thumbnail is
    position: relative with a content-box border (Obsidian 1.15.1 app.css),
    so the % map onto the page image. pointer-events: none lets clicks reach
    the thumbnail link under it. Opacity, border, fill and bar width at the
-   strength slider: viewportMarkerLook (shared block above). */
+   strength slider: viewportMarkerLook (shared block above). A color of its
+   own (2026-12-30) takes the accent's place in the finished rules, so
+   it may itself be made from the accent; set as --interactive-accent, such
+   a color would refer to itself and have no value (CSS Variables 1). */
 const CSS_PDF_VIEWPORT_MARKER = (settings) => {
   const look = viewportMarkerLook(settings.pdfViewportMarkerStrength);
   const { opacity, bar } = look;
-  return `
+  const css = `
 .interface-tweaks-viewport-marker {
   position: absolute;
   box-sizing: border-box;
@@ -1410,9 +3518,11 @@ const CSS_PDF_VIEWPORT_MARKER = (settings) => {
 .interface-tweaks-viewport-marker.mod-bar {
   left: 0;
   width: ${bar}px;
-  background-color: var(--interactive-accent);
+  background-color: ${ACCENT_COLOR};
 }
 `;
+  const color = colorCss(settings.pdfViewportMarkerColor);
+  return color === null ? css : css.replaceAll(ACCENT_COLOR, () => color);
 };
 
 // ---- shared: core-plugin ----
@@ -1426,12 +3536,13 @@ const corePlugin = (id, name) => ({
 });
 // ---- end shared: core-plugin ----
 
-/* File colors (2026-12-26): rules in one text field color the rows of
-   the file explorer, "#moc = #d8cc96; ccna/ = teal". The target of a rule is
-   a tag (#moc, nested tags included), a folder (ccna/, its own row and all
-   in it) or one file (ccna/note.md). The most specific rule wins: a file's
+/* File colors (2026-12-26): rules color the rows of the file
+   explorer. A rule is { target, color }, color being a color value
+   (colorParts); its target is a tag (#moc, nested tags included), a folder
+   (projects/, its own row and all in it) or one file (projects/note.md). The
+   most specific rule wins: a file's
    own, then a tag's, then the deepest folder's; between two tags, the later
-   one. "Set color" in the explorer's right-click menu writes the same rules.
+   one, the only case where the order of the rules matters. "Set color" in the explorer's right-click menu writes the same rules.
 
    Obsidian 1.16.2 (app.js, app.css): a row is .nav-file-title or
    .nav-folder-title with its path in data-path, and takes its text color
@@ -1441,12 +3552,12 @@ const corePlugin = (id, name) => ({
    note's metadata changes. */
 const FILE_COLOR_RULES_KEY = "fileColorRules";
 const FILE_COLOR_STATES = ["", "-hover", "-active", "-selected"]; // endings of --nav-item-color, one per row state
-const FILE_COLOR_START = "#d8cc96"; // where the color picker starts for a row with no color of its own
 const FILE_COLOR_ICON = "palette";
 const FILE_EXPLORER_MENU = "file-explorer-context-menu"; // the menu events' source for the file explorer
 
-/* "target = color; target = color" as [{ target, color }]. A color holds no
-   "=" or ";", so a path may contain either and still be read whole. */
+/* The rules as saved until 3.10.0, "target = color; target = color", as
+   [{ target, color }]. A color holds no "=" or ";", so a path may contain
+   either and still be read whole. */
 function parseFileColorRules(text) {
   const rulePattern = /([^\s;][^]*?)\s*=\s*([^=;\s][^=;]*?)\s*(?:;|$)/g;
   return [...String(text || "").matchAll(rulePattern)].map(([, target, color]) => ({
@@ -1455,10 +3566,15 @@ function parseFileColorRules(text) {
   }));
 }
 
-const formatFileColorRules = (rules) => rules.map(({ target, color }) => `${target} = ${color}`).join("; ");
-
 const isTagRule = (rule) => rule.target.startsWith("#");
 const isFolderRule = (rule) => rule.target.endsWith("/");
+
+/* The rules with a valid color, that color as CSS. The functions that color
+   rows (tagRuleColor, fileColorCss) work on these, not on the saved ones. */
+const usableFileColorRules = (settings) =>
+  settings[FILE_COLOR_RULES_KEY].map(({ target, color }) => ({ target, color: colorCss(color) })).filter(
+    (rule) => rule.color !== null
+  );
 
 // The color the tag rules give a note with these tags ("#moc", ...), or null; #moc also covers #moc/course
 function tagRuleColor(rules, tags) {
@@ -1502,39 +3618,65 @@ function fileColorCss(rules, tagColors) {
   ].join("\n");
 }
 
-// The color picker "Set color" opens. onChoose gets the picked color, or null for Remove
-class FileColorModal extends Modal {
-  constructor(app, title, currentColor, onChoose) {
-    super(app);
-    this.title = title;
-    this.currentColor = currentColor; // the rule's color, or null without a rule
-    this.onChoose = onChoose;
-  }
+/* Before the paths in the preview of "Set color": its CSS must not reach the
+   rows of the real file explorer, which change only on Save */
+const FILE_COLOR_PREVIEW_FOLDER = "interface-tweaks-preview/";
+const FILE_COLOR_PREVIEW_TARGETS = 4; // rows of a larger selection are not shown
 
-  onOpen() {
-    this.titleEl.setText(this.title);
-    // The picker takes only #rrggbb; a rule typed as a name or rgb() starts from the default
-    let picked = /^#[0-9a-f]{6}$/i.test(this.currentColor ?? "") ? this.currentColor : FILE_COLOR_START;
-    new Setting(this.contentEl).setName("Color").addColorPicker((picker) =>
-      picker.setValue(picked).onChange((value) => {
-        picked = value;
-      })
-    );
+/* A target typed in the settings, as saved: a tag with its #, a folder with
+   a slash at its end, also when typed without one; "" for nothing usable */
+function cleanRuleTarget(text, { app }) {
+  const target = text.trim();
+  if (target.startsWith("#")) return target.length > 1 ? target : "";
+  const path = target.replace(/^\/+|\/+$/g, "");
+  if (path === "") return "";
+  const isFolder = target.endsWith("/") || app.vault.getFolderByPath(path) !== null;
+  return isFolder ? `${path}/` : path;
+}
 
-    const choose = (color) => {
-      this.close();
-      this.onChoose(color);
-    };
-    const buttons = this.contentEl.createDiv({ cls: "modal-button-container" }); // Obsidian's modal button row
-    if (this.currentColor) {
-      buttons.createEl("button", { text: "Remove color" }).addEventListener("click", () => choose(null));
+// What a rule's row in the settings says under its target
+function describeRule({ target }, { app }) {
+  if (target.startsWith("#")) return "Tag";
+  const isFolder = target.endsWith("/");
+  const isInVault = app.vault.getAbstractFileByPath(isFolder ? target.slice(0, -1) : target) !== null;
+  return `${isFolder ? "Folder" : "File"}${isInVault ? "" : ", not in this vault"}`;
+}
+
+const baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
+const noteName = (path) => baseName(path).replace(/\.md$/, ""); // the file explorer leaves .md out
+
+/* The rows of the targets in the window that sets their color; under a folder
+   also a note, since its color covers what is in it. A tag has no row of its
+   own: a note stands for those that carry it. */
+function addFileColorPreviewRows(previewEl, targets) {
+  for (const target of targets) {
+    const path = FILE_COLOR_PREVIEW_FOLDER + target;
+    if (target.startsWith("#")) {
+      addExplorerRow(previewEl, path, `A note with ${target}`);
+    } else if (target.endsWith("/")) {
+      addExplorerRow(previewEl, path.slice(0, -1), baseName(target.slice(0, -1)), { isFolder: true });
+      addExplorerRow(previewEl, `${path}note.md`, "A note in it", { depth: 1 });
+    } else {
+      addExplorerRow(previewEl, path, noteName(target));
     }
-    buttons.createEl("button", { text: "Save", cls: ACTIVE_TAB_CLASS }).addEventListener("click", () => choose(picked));
   }
+}
 
-  onClose() {
-    this.contentEl.empty();
-  }
+// The ColorWindow options that show targets (as in the rules) in the picked color
+function fileColorWindowOptions(targets) {
+  const shownTargets = targets.slice(0, FILE_COLOR_PREVIEW_TARGETS);
+  return {
+    title: targets.length === 1 ? `Color of ${targets[0]}` : `Color of ${targets.length} items`,
+    drawPreview: (boxEl) => {
+      addFileColorPreviewRows(boxEl, shownTargets);
+      const styleEl = boxEl.createEl("style");
+      const show = (color) => {
+        const rules = shownTargets.map((target) => ({ target: FILE_COLOR_PREVIEW_FOLDER + target, color }));
+        styleEl.textContent = fileColorCss(rules, new Map());
+      };
+      return { show };
+    },
+  };
 }
 
 class FileColors {
@@ -1542,19 +3684,19 @@ class FileColors {
     this.plugin = plugin;
     this.styleEl = null; // in the page while on
     this.stopListening = []; // one function per listener, while on
-    this.rulesText = null; // the setting the rules below were read from
+    this.savedRules = null; // the array in the settings the rules below were read from
     this.rules = []; // the rules with a valid color
     this.tagColors = new Map(); // note path -> color, from the tag rules
   }
 
-  // Called on every settings change: the rules are read again only when their text changed
+  // Called on every settings change: the rules are read again only when they changed, which makes a new array
   setEnabled(enabled) {
     if (enabled && !this.styleEl) this.start();
     if (!enabled && this.styleEl) this.stop();
-    const rulesText = this.plugin.settings[FILE_COLOR_RULES_KEY];
-    if (!enabled || rulesText === this.rulesText) return;
-    this.rulesText = rulesText;
-    this.rules = parseFileColorRules(rulesText).filter((rule) => CSS.supports("color", rule.color));
+    const { settings } = this.plugin;
+    if (!enabled || settings[FILE_COLOR_RULES_KEY] === this.savedRules) return;
+    this.savedRules = settings[FILE_COLOR_RULES_KEY];
+    this.rules = usableFileColorRules(settings);
     this.scanTags();
   }
 
@@ -1586,7 +3728,7 @@ class FileColors {
     this.stopListening = [];
     this.styleEl.remove();
     this.styleEl = null;
-    this.rulesText = null; // turned on again: read the rules and the tags afresh
+    this.savedRules = null; // turned on again: read the rules and the tags afresh
   }
 
   draw() {
@@ -1627,19 +3769,19 @@ class FileColors {
       this.tagColors.set(newPath, tagColor);
       this.draw();
     }
-    const rules = this.savedRules();
+    const rules = this.plugin.settings[FILE_COLOR_RULES_KEY];
     const renamed = renameInFileColorRules(rules, oldPath, newPath);
     if (renamed.some((rule, index) => rule !== rules[index])) this.saveRules(renamed);
   }
 
-  // All rules of the setting, also those with an invalid color, so a rewrite keeps them
-  savedRules() {
-    return parseFileColorRules(this.plugin.settings[FILE_COLOR_RULES_KEY]);
-  }
-
+  // Save all rules, also those with an invalid color; the settings page lists them, so it is drawn again if open
   saveRules(rules) {
-    this.plugin.settings[FILE_COLOR_RULES_KEY] = formatFileColorRules(rules);
-    this.plugin.save().catch((error) => console.error(`${this.plugin.manifest.name}: could not save`, error));
+    const { plugin } = this;
+    plugin.settings[FILE_COLOR_RULES_KEY] = rules;
+    plugin
+      .save()
+      .then(() => plugin.settingTab?.update())
+      .catch((error) => console.error(`${plugin.manifest.name}: could not save`, error));
   }
 
   addMenuItem(menu, files, source) {
@@ -1657,16 +3799,82 @@ class FileColors {
     );
   }
 
+  // The color window for some targets; nothing is saved for a new one before Save
   askColor(targets) {
-    const current = this.savedRules().find((rule) => targets.includes(rule.target))?.color ?? null;
-    const title = targets.length === 1 ? `Color of ${targets[0]}` : `Color of ${targets.length} items`;
-    new FileColorModal(this.plugin.app, title, current, (color) => {
-      const rules = this.savedRules().filter((rule) => !targets.includes(rule.target));
-      if (color) rules.push(...targets.map((target) => ({ target, color })));
+    const savedRules = () => this.plugin.settings[FILE_COLOR_RULES_KEY];
+    const current = savedRules().find((rule) => targets.includes(rule.target))?.color ?? null;
+    const setColor = (color) => {
+      const rules = savedRules().filter((rule) => !targets.includes(rule.target));
+      if (color !== null) rules.push(...targets.map((target) => ({ target, color })));
       this.saveRules(rules);
-    }).open();
+    };
+    const options = {
+      ...fileColorWindowOptions(targets),
+      value: current,
+      removeText: "Remove color",
+      onRemove: current === null ? null : () => setColor(null),
+      onSave: setColor,
+    };
+    new ColorWindow(this.plugin.app, options).open();
   }
 }
+
+// ---- shared: css-path ----
+/* A path as a CSS string value: a backslash or a double quote would end it
+   early, and a line break makes the whole rule invalid */
+const cssString = (text) => {
+  const escaped = text
+    .replace(/[\\"]/g, "\\$&")
+    .replace(/[\n\r\f]/g, (char) => `\\${char.charCodeAt(0).toString(16)} `);
+  return `"${escaped}"`;
+};
+// ---- end shared: css-path ----
+
+/* Folders or files hidden from the file explorer. kind: "folder" or "file",
+   as in Obsidian's classes; entries: as saved in a list of HIDDEN_LIST. A
+   row's data-path is its vault path: "<name>" at the root, "<parent>/<name>"
+   anywhere below. CSS only: what is hidden stays on disk, so links, embeds
+   and search keep working (2026-12-01). */
+const CSS_HIDDEN_ROWS = (kind, entries) => {
+  if (entries.length === 0) return "";
+  const row = (match) => `.nav-${kind}:has(> .nav-${kind}-title[data-path${match}])`;
+  const selectors = entries.map((entry) =>
+    isHiddenPath(entry)
+      ? row(`=${cssString(hiddenPath(entry))}`)
+      : `${row(`=${cssString(entry)}`)}, ${row(`$=${cssString(`/${entry}`)}`)}`
+  );
+  return hide(selectors.join(", "))();
+};
+
+/* An entry of the hidden folders or files: with a slash it is one vault path,
+   without one a name, hidden at any depth. with only a slash before it, the
+   one of that name at the root. */
+const isHiddenPath = (entry) => entry.includes("/");
+const hiddenPath = (entry) => entry.replace(/^\//, "");
+
+// The slash at the start stays only where it tells a path at the root from a name
+function cleanHiddenEntry(text) {
+  const entry = text.trim().replace(/\/+/g, "/").replace(/\/$/, "");
+  return isHiddenPath(hiddenPath(entry)) ? hiddenPath(entry) : entry;
+}
+
+// What the two lists share. noun: "folder" or "file"; getAll(vault): all of that kind in the vault
+const HIDDEN_LIST = (noun, getAll) => ({
+  clean: cleanHiddenEntry,
+  choices: ({ app }) => {
+    const entries = getAll(app.vault).flatMap(({ name, path }) => [name, cleanHiddenEntry(`/${path}`)]);
+    return [...new Set(entries)];
+  },
+  placeholder: `Name or path of a ${noun}`,
+  addText: `Type or choose a ${noun} first.`,
+  emptyText: `No ${noun}s yet.`,
+  describe: (entry, { app }) => {
+    const isPath = isHiddenPath(entry);
+    const isMatch = ({ name, path }) => (isPath ? path === hiddenPath(entry) : name === entry);
+    if (!getAll(app.vault).some(isMatch)) return "Not in this vault";
+    return isPath ? `Only this ${noun}` : `Every ${noun} with this name`;
+  },
+});
 
 const EDITING_TOOLBAR_PLUGIN = communityPlugin("editing-toolbar", "Editing Toolbar");
 const GIT_PLUGIN = communityPlugin("obsidian-git", "Git");
@@ -1678,12 +3886,1328 @@ const OUTGOING_LINKS_CORE = corePlugin("outgoing-link", "Outgoing links");
 const SYNC_CORE = corePlugin("sync", "Sync");
 const WORD_COUNT_CORE = corePlugin("word-count", "Word count");
 
+/* ---- The examples of the settings pages (`preview` in GROUPS) ---- */
+
+/* Keep an example as tall as it has been, so the settings under it do not
+   move while its parts come and go with their toggles */
+function keepHeight(el) {
+  el.style.minHeight = `${el.offsetHeight}px`;
+}
+
+/* A rendered note. What is CSS alone follows the settings by itself; the
+   note is rendered again only when a setting that our post-processors
+   read (hyphenation, the C/C++ names) has changed (hyphSignature). It is in no
+   folder, so it is hyphenated in the "Language of other notes". */
+function drawRenderedNote(plugin, sampleEl, markdown) {
+  const viewEl = createSampleNote(sampleEl);
+  let component = null; // of the note shown now (renderSampleBlocks)
+  let signature = null; // the settings it was rendered with
+  let rendering = null; // the promise of the last render
+  let isReleased = false;
+
+  const render = async (wanted) => {
+    const rendered = await renderSampleBlocks(plugin.app, markdown);
+    // Left, or changed again, while this was rendering
+    if (isReleased || wanted !== signature) {
+      rendered.component.unload();
+      return;
+    }
+    fillSampleNote(viewEl, rendered.blockEls);
+    component?.unload();
+    component = rendered.component;
+  };
+
+  return {
+    refresh: () => {
+      const wanted = plugin.hyphSignature();
+      if (wanted !== signature) {
+        signature = wanted;
+        rendering = render(wanted);
+      }
+      return rendering;
+    },
+    release: () => {
+      isReleased = true;
+      component?.unload();
+    },
+  };
+}
+
+/* An example with a small version of its own, for a scrolled page (`stays`):
+   drawFull and drawSmall draw in an element each and return { refresh, release },
+   both optional, or nothing. The box's height goes from one to the other as
+   the example shrinks; what is in it switches at one point of the way, with a short
+   fade, so it is never half transparent for longer. */
+const TWO_SIZES_SWITCH = 0.35; // of the way: before it, the full one is cut a little at its lower end
+const TWO_SIZES_FADE_MS = 160;
+
+function drawTwoSizes(sampleEl, drawFull, drawSmall) {
+  const boxEl = sampleEl.createDiv();
+  boxEl.style.position = "relative";
+  const fullEl = boxEl.createDiv();
+  const smallEl = boxEl.createDiv();
+  Object.assign(smallEl.style, { position: "absolute", top: "0", insetInline: "0", zoom: String(SMALL_EXAMPLE_ZOOM) }); // takes no room while hidden
+  const parts = [drawFull(fullEl) ?? {}, drawSmall(smallEl) ?? {}];
+  let share = 0;
+
+  for (const el of [fullEl, smallEl]) el.style.transition = `opacity ${TWO_SIZES_FADE_MS}ms, visibility ${TWO_SIZES_FADE_MS}ms`;
+  const setShown = (el, isShown) => Object.assign(el.style, { opacity: isShown ? "1" : "0", visibility: isShown ? "" : "hidden" });
+  const shrink = (newShare) => {
+    share = newShare;
+    const isFull = share === 0;
+    const smallHeight = smallEl.getBoundingClientRect().height; // offsetHeight leaves its zoom out
+    const height = isFull ? "" : `${sizeBetween(fullEl.offsetHeight, smallHeight, share)}px`;
+    Object.assign(boxEl.style, { height, overflow: isFull ? "" : "clip" });
+    setShown(fullEl, share < TWO_SIZES_SWITCH);
+    setShown(smallEl, share >= TWO_SIZES_SWITCH);
+  };
+  const refresh = async () => {
+    await Promise.all(parts.map((part) => part.refresh?.()));
+    shrink(share); // a setting can change the height of either
+  };
+  const release = () => {
+    for (const part of parts) part.release?.();
+  };
+  shrink(0);
+  return { refresh, release, shrink };
+}
+
+// Rendered notes side by side, a column each. columns: CSS grid columns;
+// withMargins: false leaves a note's side margins out
+function drawNoteColumns(plugin, sampleEl, markdowns, columns, { withMargins = true } = {}) {
+  const gridEl = sampleEl.createDiv();
+  Object.assign(gridEl.style, { display: "grid", gridTemplateColumns: columns, gap: "var(--size-4-3)", alignItems: "start" });
+  const notes = markdowns.map((markdown) => {
+    const columnEl = gridEl.createDiv();
+    columnEl.style.minWidth = "0";
+    const note = drawRenderedNote(plugin, columnEl, markdown);
+    if (!withMargins) columnEl.querySelector(".markdown-preview-view").style.paddingInline = "0";
+    return note;
+  });
+  return {
+    refresh: () => Promise.all(notes.map((note) => note.refresh())),
+    release: () => notes.forEach((note) => note.release()),
+  };
+}
+
+/* The width of the text column in a tab, drawn to scale (2026-12-30):
+   the example's own box is narrower than the narrowest column, so the slider
+   changes nothing in it. The width is read from the page, so it is
+   Obsidian's own while Wider text is off. */
+const WIDTH_SAMPLE_TAB_PX = 1200; // the tab it stands for: the widest column (1100) and its margins fit
+const WIDTH_SAMPLE_LINES = ["100%", "100%", "60%"]; // the drawn lines of text, the last one short
+
+function drawTextWidthSample(sampleEl) {
+  const tabEl = sampleEl.createDiv();
+  Object.assign(tabEl.style, { border: "1px solid var(--background-modifier-border)", borderRadius: "var(--radius-s)" });
+  const columnEl = tabEl.createDiv();
+  Object.assign(columnEl.style, { margin: "0 auto", paddingBlock: "var(--size-4-2)", display: "grid", gap: "var(--size-4-1)" });
+  for (const width of WIDTH_SAMPLE_LINES) {
+    Object.assign(columnEl.createDiv().style, { width, height: "3px", backgroundColor: "var(--text-faint)" });
+  }
+  const captionEl = sampleEl.createDiv({ cls: "setting-item-description" });
+  Object.assign(captionEl.style, { textAlign: "center", marginBottom: "var(--size-4-4)" });
+  return () => {
+    const width = parseFloat(tabEl.win.getComputedStyle(tabEl).getPropertyValue("--file-line-width"));
+    columnEl.style.width = `${(width / WIDTH_SAMPLE_TAB_PX) * 100}%`;
+    captionEl.setText(`To scale: ${width} px of text in a tab ${WIDTH_SAMPLE_TAB_PX} px wide`);
+  };
+}
+
+function drawTextSample(plugin, sampleEl) {
+  const drawFull = (el) => {
+    const refreshWidth = drawTextWidthSample(el);
+    const note = drawRenderedNote(plugin, el, TEXT_SAMPLE);
+    const refresh = () => {
+      refreshWidth();
+      return note.refresh();
+    };
+    return { refresh, release: note.release };
+  };
+  // The column's width beside its caption, then plain text and math side by side
+  const drawSmall = (el) => {
+    const widthEl = el.createDiv();
+    const refreshWidth = drawTextWidthSample(widthEl);
+    const [tabEl, captionEl] = widthEl.children;
+    Object.assign(widthEl.style, { display: "flex", alignItems: "center", gap: "var(--size-4-3)", marginBottom: "var(--size-4-2)" });
+    tabEl.style.flex = "1";
+    captionEl.style.marginBottom = "0";
+    const notes = drawNoteColumns(plugin, el, [TEXT_SAMPLE_SMALL_PROSE, TEXT_SAMPLE_SMALL_MATH], "3fr 2fr");
+    const refresh = () => {
+      refreshWidth();
+      return notes.refresh();
+    };
+    return { refresh, release: notes.release };
+  };
+  return drawTwoSizes(sampleEl, drawFull, drawSmall);
+}
+
+const TEXT_SAMPLE = [
+  "Justified paragraphs have two straight edges, and hyphenation keeps the spaces between words even: characteristically long words, such as internationalization or responsibilities, are split at the end of a line.",
+  "The space between two plain paragraphs has a slider of its own.",
+  "So has the space around inline math, such as $A = \\pi r^2$, and around a formula:",
+  "$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$",
+].join("\n\n");
+const TEXT_SAMPLE_SMALL_PROSE = [
+  "Characteristically long words, such as internationalization, are split at the end of a line.",
+  "The next paragraph.",
+].join("\n\n");
+// A formula of one line: a taller one would make the whole example taller
+const TEXT_SAMPLE_SMALL_MATH = ["Math in a line, $A = \\pi r^2$:", "$$x^2 + y^2 = r^2$$"].join("\n\n");
+
+/* The callouts have an example of their own: the settings for them are far
+   under the text's, and the example in view is the last one passed (keepInView) */
+const CALLOUT_SAMPLES = [
+  "> [!note] Note\n> A callout in the color of its type.",
+  "> [!example] Example\n> Gray with subtle callouts.",
+];
+
+const drawCalloutSample = (plugin, sampleEl) => drawNoteColumns(plugin, sampleEl, CALLOUT_SAMPLES, "1fr 1fr", { withMargins: false });
+
+// A plain drawing in the figure's place, gray so it suits light and dark mode
+const FIGURE_SAMPLE_SVG = [
+  '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="270" fill="none" stroke="#8a8f98" stroke-width="4">',
+  '<rect x="2" y="2" width="476" height="266" rx="8"/>',
+  '<path d="M60 220V50M60 220H430"/><path d="M60 200C170 200 190 80 290 80S390 130 420 60" stroke-width="6"/>',
+  "</svg>",
+].join("");
+// The same, low: for the small version
+const FIGURE_SAMPLE_LOW_SVG = [
+  '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="96" fill="none" stroke="#8a8f98" stroke-width="3">',
+  '<rect x="2" y="2" width="476" height="92" rx="8"/>',
+  '<path d="M40 80V16M40 80H440"/><path d="M40 74C170 74 190 28 290 28S390 48 430 20" stroke-width="4"/>',
+  "</svg>",
+].join("");
+const FIGURE_SAMPLE_CAPTION = "Figure 1. A curve";
+const FIGURE_SAMPLE_TEXT = [
+  "This figure is written ![[figure.svg|left]] in the note. With |right instead of |left it stands on the other side. The caption goes on the next line.",
+  "The two sliders set how much of the width the figure gets and how far the text stays from it. With the tweak off, the figure is a block of its own, with the text under it.",
+];
+const FIGURE_SAMPLE_SMALL_TEXT = ["Written ![[figure.svg|left]] or |right. The sliders set the figure's width and its distance from this text."];
+
+// ![[figure.svg|left]] with its caption, as Reading view builds it (1.16.2 app.js), then text
+function drawSideFigure(sampleEl, svg, texts) {
+  const viewEl = createSampleNote(sampleEl);
+  const figureEl = createEl("p");
+  figureEl
+    .createSpan({ cls: "internal-embed media-embed image-embed is-loaded", attr: { alt: "left" } })
+    .createEl("img", { attr: { alt: "left", src: `data:image/svg+xml,${encodeURIComponent(svg)}` } });
+  figureEl.createEl("br");
+  figureEl.append(FIGURE_SAMPLE_CAPTION);
+  fillSampleNote(viewEl, [figureEl, ...texts.map((text) => createEl("p", { text }))]);
+}
+
+const drawSideFigureSample = (_plugin, sampleEl) =>
+  drawTwoSizes(
+    sampleEl,
+    (el) => drawSideFigure(el, FIGURE_SAMPLE_SVG, FIGURE_SAMPLE_TEXT),
+    (el) => drawSideFigure(el, FIGURE_SAMPLE_LOW_SVG, FIGURE_SAMPLE_SMALL_TEXT)
+  );
+
+const CODE_SAMPLE = [
+  "```cpp",
+  "#include <string>",
+  "// Adds two numbers",
+  "int add(int first, int second) {",
+  '    std::string name = "sum";',
+  "    return first + second + 10;",
+  "}",
+  "```",
+  "",
+  "```python",
+  "def greet(name):  # a comment",
+  '    print("Hello", name, 42)',
+  "```",
+  "",
+  "```bash",
+  'for file in *.txt; do echo "$file"; done',
+  "```",
+].join("\n");
+
+/* The preview of a role's color: a sample with every role, in a language of
+   its own (CODE_PREVIEW_FENCE), so the draft palette's CSS reaches no real
+   code block. */
+const CODE_PREVIEW_FENCE = "interface-tweaks-preview";
+const CODE_PREVIEW_SAMPLE = [
+  "```cpp",
+  "#include <string>",
+  "int add(int n) { // comment",
+  '  std::string s = "sum";',
+  "  return n + 10;",
+  "}",
+  "```",
+  "",
+  "```js",
+  "function greet(name) {}",
+  "```",
+].join("\n");
+
+function drawCodeColorPreview(boxEl, plugin, key) {
+  const styleEl = boxEl.createEl("style");
+  const viewEl = createSampleNote(boxEl);
+  viewEl.style.paddingInline = "0"; // the box is narrow, and has a space of its own
+  let component = null; // of the rendered sample
+  let isReleased = false;
+  const render = async () => {
+    const rendered = await renderSampleBlocks(plugin.app, CODE_PREVIEW_SAMPLE);
+    if (isReleased) {
+      rendered.component.unload();
+      return;
+    }
+    component = rendered.component;
+    fillSampleNote(viewEl, rendered.blockEls);
+    // Close together: both modes have to fit in the window (fitPreviewDialog)
+    viewEl.querySelectorAll("pre").forEach((preEl, index) => {
+      Object.assign(preEl.style, { margin: "0", padding: "var(--size-4-2) var(--size-4-3)" });
+      Object.assign(preEl.parentElement.style, { margin: index === 0 ? "0" : "var(--size-4-2) 0 0" });
+    });
+    for (const codeEl of viewEl.querySelectorAll("pre > code")) {
+      const isCpp = codeEl.classList.contains("language-cpp");
+      codeEl.classList.remove("language-cpp", "language-js");
+      codeEl.classList.add(`language-${CODE_PREVIEW_FENCE}`);
+      // The plain C/C++ names, also while the C/C++ toggle is off
+      if (isCpp) plugin.codeColors.wrapHighlighted(codeEl);
+    }
+  };
+  render().catch((error) => console.error(`${plugin.manifest.name}: could not draw the preview`, error));
+  return {
+    show: (color) => {
+      const settings = { ...plugin.settings, [CODE_CUSTOM_COLORS_KEY]: true, [key]: color };
+      styleEl.textContent = CSS_CODE_COLORS({ id: CODE_PREVIEW_FENCE, fences: [CODE_PREVIEW_FENCE] }, settings);
+    },
+    release: () => {
+      isReleased = true;
+      component?.unload();
+    },
+  };
+}
+
+/* The preview of a callout type's color: a callout as Obsidian builds it
+   (1.16.2 app.js), colored by the page's CSS from its own --callout-color */
+function drawCalloutPreview(boxEl, type) {
+  const calloutEl = boxEl.createDiv({ cls: "markdown-rendered" }).createDiv({ cls: "callout", attr: { "data-callout": type } });
+  calloutEl.style.margin = "0";
+  const titleEl = calloutEl.createDiv({ cls: "callout-title" });
+  const iconEl = titleEl.createDiv({ cls: "callout-icon" });
+  setIcon(iconEl, calloutEl.win.getComputedStyle(calloutEl).getPropertyValue("--callout-icon").trim());
+  titleEl.createDiv({ cls: "callout-title-inner", text: capitalized(type) });
+  calloutEl.createDiv({ cls: "callout-content" }).createEl("p", { text: "The text of the callout." });
+  return { show: (color) => calloutEl.style.setProperty("--callout-color", color) };
+}
+
+const PARAGRAPH_SAMPLE = [
+  "Every paragraph has its number in the margin, outside the text.",
+  "The size, the gap and the opacity of the numbers follow the sliders below.",
+];
+
+function drawParagraphNumbersSample(plugin, sampleEl) {
+  sampleEl.classList.add(PARA_ON_CLASS); // as on a tab whose numbers are shown
+  const viewEl = createSampleNote(sampleEl);
+  viewEl.style.paddingInlineStart = "4em"; // room for the widest gap
+  const paragraphs = PARAGRAPH_SAMPLE.map((text, index) => createEl("p", { text, attr: { [PARA_ATTR]: String(index + 1) } }));
+  fillSampleNote(viewEl, paragraphs);
+}
+
+/* The top of a note with its properties, twice: as it opens, folded while
+   Collapse properties is on, and unfolded, where the hidden ones are missed.
+   The elements are Obsidian's (1.16.2 app.js), so the CSS of the tweak hides
+   the properties here too. The first few names of the list are among them. */
+const PROPERTY_SAMPLE = [
+  ["tags", "example", "lucide-tags"],
+  ["author", "A name", "lucide-text"],
+  ["status", "draft", "lucide-text"],
+  ["revision", "2", "lucide-binary"],
+];
+const HIDDEN_PROPERTY_SAMPLE_MAX = 3;
+const SMALL_PROPERTY_SAMPLE_COUNT = 2; // the small version has these and one of the list
+
+// The Properties block; properties: [name, value, icon] each; withAddRow: the
+// row Add property at its end
+function createSampleProperties(properties, isCollapsed, withAddRow) {
+  const blockEl = createDiv({ cls: "metadata-container", attr: { "data-property-count": String(properties.length) } });
+  const headingEl = blockEl.createDiv({ cls: "metadata-properties-heading" });
+  const arrowEl = headingEl.createDiv({ cls: "collapse-indicator collapse-icon" });
+  setIcon(arrowEl, "right-triangle");
+  headingEl.createDiv({ cls: "metadata-properties-title", text: "Properties" });
+  arrowEl.style.opacity = "1"; // in a note, the arrow of an open block shows only under the pointer
+  for (const el of [blockEl, headingEl, arrowEl]) el.classList.toggle("is-collapsed", isCollapsed);
+  blockEl.style.marginBlockEnd = "0"; // the space under it in a note is more than an example needs
+
+  const contentEl = blockEl.createDiv({ cls: "metadata-content" });
+  if (isCollapsed) contentEl.style.display = "none";
+  const listEl = contentEl.createDiv({ cls: "metadata-properties" });
+  for (const [name, value, icon] of properties) {
+    const rowEl = listEl.createDiv({ cls: "metadata-property", attr: { "data-property-key": name.toLowerCase() } });
+    const keyEl = rowEl.createDiv({ cls: "metadata-property-key" });
+    setIcon(keyEl.createSpan({ cls: "metadata-property-icon" }), icon);
+    // The settings page gives text fields a font of its own
+    keyEl.createEl("input", { cls: "metadata-property-key-input", value: name }).style.fontFamily = "inherit";
+    const valueEl = rowEl.createDiv({ cls: "metadata-property-value" });
+    if (name === "tags") {
+      const pillEl = valueEl.createDiv({ cls: "multi-select-container" }).createDiv({ cls: "multi-select-pill" });
+      pillEl.createDiv({ cls: "multi-select-pill-content", text: value });
+      setIcon(pillEl.createDiv({ cls: "multi-select-pill-remove-button" }), "lucide-x");
+      valueEl.dataset.propertyType = "tags"; // app.css gives a tag its colors by it
+    } else {
+      valueEl.createDiv({ cls: "metadata-input-longtext", text: value });
+    }
+  }
+  if (!withAddRow) return blockEl;
+  const addEl = contentEl.createDiv({ cls: "metadata-add-button text-icon-button" });
+  setIcon(addEl.createSpan({ cls: "text-button-icon" }), "lucide-plus");
+  addEl.createSpan({ cls: "text-button-label", text: "Add property" });
+  return blockEl;
+}
+
+function drawProperties(plugin, sampleEl, isSmall) {
+  const columnsEl = sampleEl.createDiv();
+  Object.assign(columnsEl.style, { display: "flex", flexWrap: "wrap", gap: "var(--size-4-4)" });
+  /* The unfolded one gets most of the room: in a block under 250px,
+     Obsidian puts each value under its name (1.16.2 app.css, @container) */
+  const COLUMNS = { "When a note opens": "1 1 190px", Unfolded: "1 1 330px" };
+  const viewEls = Object.entries(COLUMNS).map(([caption, flex]) => {
+    const columnEl = columnsEl.createDiv();
+    columnEl.style.flex = flex;
+    columnEl.createDiv({ cls: "setting-item-description", text: caption }).style.textAlign = "center";
+    const viewEl = createSampleNote(columnEl);
+    viewEl.classList.add("show-properties"); // as while Obsidian shows properties in notes
+    viewEl.inert = true; // nothing in it can be typed in or clicked
+    return viewEl;
+  });
+  const refresh = () => {
+    const { collapseProperties, hiddenPropertyKeys } = plugin.settings;
+    const shown = isSmall ? PROPERTY_SAMPLE.slice(0, SMALL_PROPERTY_SAMPLE_COUNT) : PROPERTY_SAMPLE;
+    const shownNames = shown.map(([name]) => name);
+    const listedCount = isSmall ? 1 : HIDDEN_PROPERTY_SAMPLE_MAX;
+    const listedNames = hiddenPropertyKeys.filter((name) => !shownNames.includes(name)).slice(0, listedCount);
+    const properties = [...shown, ...listedNames.map((name) => [name, "a value", "lucide-text"])];
+    viewEls.forEach((viewEl, index) => {
+      const isCollapsed = index === 0 && collapseProperties;
+      const textEls = isSmall ? [] : [createEl("p", { text: "The text of the note." })];
+      fillSampleNote(viewEl, [createSampleProperties(properties, isCollapsed, !isSmall), ...textEls]);
+    });
+    keepHeight(columnsEl);
+  };
+  return { refresh };
+}
+
+const drawPropertiesSample = (plugin, sampleEl) =>
+  drawTwoSizes(
+    sampleEl,
+    (el) => drawProperties(plugin, el, false),
+    (el) => drawProperties(plugin, el, true)
+  );
+
+/* The buttons and tabs the tweaks hide, under the classes of the real ones
+   (1.16.2 app.js), so the tweaks' own CSS hides them here too: the tabs of
+   the right sidebar, and the two buttons beside the vault's name.
+   requires: as in STATUS_BAR_SAMPLE. */
+const TAB_SAMPLE = [
+  { type: "outline", icon: "lucide-list" },
+  { type: "backlink", icon: "links-coming-in", requires: BACKLINKS_CORE },
+  { type: "outgoing-link", icon: "links-going-out", requires: OUTGOING_LINKS_CORE },
+  { type: "all-properties", icon: "lucide-archive", requires: PROPERTIES_CORE },
+  { type: "file-properties", icon: "lucide-info", requires: PROPERTIES_CORE },
+];
+
+function drawTabsSample(plugin, sampleEl) {
+  const columnsEl = sampleEl.createDiv();
+  Object.assign(columnsEl.style, { display: "flex", flexWrap: "wrap", justifyContent: "space-evenly", gap: "var(--size-4-4)" });
+  const addRow = (caption, cls) => {
+    const columnEl = columnsEl.createDiv();
+    Object.assign(columnEl.style, { display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--size-4-2)" });
+    const rowEl = columnEl.createDiv({ cls });
+    Object.assign(rowEl.style, { display: "flex", alignItems: "center", height: "var(--size-4-8)" });
+    rowEl.inert = true; // pictures of buttons
+    columnEl.createDiv({ cls: "setting-item-description", text: caption });
+    return rowEl;
+  };
+
+  const tabsEl = addRow("Tabs of the right sidebar", "");
+  for (const { type, icon, requires } of TAB_SAMPLE) {
+    if (requires && !requires.isMet(plugin.app)) continue;
+    const tabEl = tabsEl.createDiv({ cls: "workspace-tab-header", attr: { "data-type": type } });
+    setIcon(tabEl.createDiv({ cls: "workspace-tab-header-inner" }).createDiv({ cls: "workspace-tab-header-inner-icon" }), icon);
+  }
+  const buttonsEl = addRow("Buttons at the bottom left", "workspace-drawer-vault-actions");
+  for (const icon of ["help", "lucide-settings"]) setIcon(buttonsEl.createSpan({ cls: "clickable-icon" }), icon);
+}
+
+/* A small file explorer: the notes and folders the color rules name, the
+   first entries of the two hidden lists, and a folder and a note of its
+   own, so it is never empty. The rows have the paths of the real ones, by
+   which the <style> of each tweak colors or hides them. A tag has no row of its
+   own: it is shown on the first notes that carry it. */
+const FILE_COLOR_SAMPLE_ROWS = 6;
+const FILE_COLOR_SAMPLE_NOTES = 3; // per tag
+const HIDDEN_SAMPLE_MAX = 3; // rows for each of the two lists, so long lists do not fill the page
+const EXPLORER_SAMPLE_FOLDER = "interface-tweaks-example"; // no real path, so no rule reaches it
+
+function taggedSamplePaths(plugin, rule) {
+  const { metadataCache } = plugin.app;
+  const paths = [];
+  for (const path of plugin.fileColors.tagColors.keys()) {
+    const cache = metadataCache.getCache(path);
+    if (cache && tagRuleColor([rule], getAllTags(cache) ?? [])) paths.push(path);
+    if (paths.length === FILE_COLOR_SAMPLE_NOTES) break;
+  }
+  return paths;
+}
+
+function drawExplorerSample(plugin, sampleEl) {
+  const explorerEl = sampleEl.createDiv();
+  const refresh = () => {
+    const { settings } = plugin;
+    const colored = usableFileColorRules(settings)
+      .flatMap((rule) => (isTagRule(rule) ? taggedSamplePaths(plugin, rule) : [rule.target]))
+      .slice(0, FILE_COLOR_SAMPLE_ROWS);
+    // path -> is it a folder; a path that is both colored and hidden gets one row
+    const rows = new Map(colored.map((target) => [target.replace(/\/$/, ""), target.endsWith("/")]));
+    for (const entry of settings.hiddenFolders.slice(0, HIDDEN_SAMPLE_MAX)) rows.set(hiddenPath(entry), true);
+    for (const entry of settings.hiddenFiles.slice(0, HIDDEN_SAMPLE_MAX)) rows.set(hiddenPath(entry), false);
+
+    explorerEl.empty();
+    addExplorerRow(explorerEl, EXPLORER_SAMPLE_FOLDER, "A folder", { isFolder: true });
+    for (const [path, isFolder] of rows) {
+      addExplorerRow(explorerEl, path, isFolder ? baseName(path) : noteName(path), { isFolder });
+    }
+    addExplorerRow(explorerEl, `${EXPLORER_SAMPLE_FOLDER}/note.md`, "A note");
+    keepHeight(explorerEl);
+  };
+  return { refresh };
+}
+
+/* Two page thumbnails with the marker over the part in view, the end of one
+   page and the start of the next. The pages are plain boxes; the marker is
+   placed and styled as on a real thumbnail (placeViewportMarker). */
+const PDF_SAMPLE_PAGE = { width: 108, height: 152 }; // px, the proportions of A4
+const PDF_SAMPLE_LINES = 9;
+const PDF_SAMPLE_VIEWS = [
+  { minX: 0, minY: 90, maxX: PDF_SAMPLE_PAGE.width, maxY: PDF_SAMPLE_PAGE.height },
+  { minX: 0, minY: 0, maxX: PDF_SAMPLE_PAGE.width, maxY: 48 },
+];
+
+// Draw the pages; returns a function that puts markers in a style on them and gives the markers' elements
+function addPdfSamplePages(sampleEl) {
+  Object.assign(sampleEl.style, { display: "flex", justifyContent: "center", gap: "var(--size-4-6)" });
+  const pageEls = PDF_SAMPLE_VIEWS.map(() => {
+    const pageEl = sampleEl.createDiv();
+    Object.assign(pageEl.style, {
+      position: "relative",
+      flex: "none",
+      width: `${PDF_SAMPLE_PAGE.width}px`,
+      height: `${PDF_SAMPLE_PAGE.height}px`,
+      boxShadow: "inset 0 0 0 1px var(--background-modifier-border)",
+    });
+    for (let line = 0; line < PDF_SAMPLE_LINES; line++) {
+      const lineEl = pageEl.createDiv();
+      Object.assign(lineEl.style, { height: "3px", margin: "12px 12px 0", backgroundColor: "var(--background-modifier-border)" });
+    }
+    return pageEl;
+  });
+  let markerEls = [];
+  return (markerStyle) => {
+    for (const markerEl of markerEls) markerEl.remove();
+    markerEls = pageEls.map((pageEl, index) => {
+      const markerEl = pageEl.createDiv();
+      const { width, height } = PDF_SAMPLE_PAGE;
+      placeViewportMarker(markerEl, markerStyle, PDF_SAMPLE_VIEWS[index], width, height);
+      return markerEl;
+    });
+    return markerEls;
+  };
+}
+
+function drawPdfMarkerSample(plugin, sampleEl) {
+  const placeMarkers = addPdfSamplePages(sampleEl);
+  const refresh = () => {
+    const { settings } = plugin;
+    const markerEls = placeMarkers(settings.pdfViewportMarkerStyle);
+    for (const markerEl of markerEls) markerEl.toggle(settings.pdfViewportMarker);
+  };
+  return { refresh };
+}
+
+// The preview of the marker's color, under a class of its own, so its CSS reaches no real marker
+const VIEWPORT_MARKER_PREVIEW_CLASS = "interface-tweaks-preview-marker";
+
+function drawPdfMarkerColorPreview(boxEl, plugin) {
+  const { settings } = plugin;
+  const styleEl = boxEl.createEl("style");
+  for (const markerEl of addPdfSamplePages(boxEl)(settings.pdfViewportMarkerStyle)) {
+    markerEl.classList.replace(VIEWPORT_MARKER_CLASS, VIEWPORT_MARKER_PREVIEW_CLASS);
+  }
+  const show = (color) => {
+    const css = CSS_PDF_VIEWPORT_MARKER({ ...settings, pdfViewportMarkerColor: color });
+    styleEl.textContent = css.replaceAll(VIEWPORT_MARKER_CLASS, VIEWPORT_MARKER_PREVIEW_CLASS);
+  };
+  return { show };
+}
+
+/* A status bar with the items the tweaks hide or add (2026-12-30),
+   under the classes of the real ones (1.16.2 app.js), so the tweaks' own CSS
+   hides them here too. requires: the plugin an item belongs to; without it
+   the item is not in the real bar either. */
+const WORD_COUNT_SAMPLE_ITEM = { cls: "plugin-word-count", texts: ["250 words", "1500 characters"] };
+const BRANCH_SAMPLE_NAME = "main";
+const BRANCH_SAMPLE_ITEM = { cls: "", texts: [BRANCH_SAMPLE_NAME], requires: GIT_PLUGIN };
+const STATUS_BAR_SAMPLE = [
+  { cls: "plugin-backlink", texts: ["3 backlinks"] },
+  { cls: "plugin-properties", texts: ["2 properties"] },
+  WORD_COUNT_SAMPLE_ITEM,
+  { cls: "plugin-sync", icon: "lucide-check-circle" },
+  { cls: "editingToolbar-statusbar-button", icon: "lucide-pencil", requires: EDITING_TOOLBAR_PLUGIN },
+  { cls: "", icon: "lucide-check", iconCls: "obsidian-git-statusbar-icon", requires: GIT_PLUGIN },
+  BRANCH_SAMPLE_ITEM,
+];
+
+// A status bar in an example; returns a function that adds an item (above) to it and gives its element
+function createSampleStatusBar(parentEl) {
+  const barEl = parentEl.createDiv({ cls: "status-bar" });
+  // The real one lies over the corner of the window
+  Object.assign(barEl.style, { position: "static", flexWrap: "wrap", justifyContent: "center", border: "none", background: "none" });
+  return ({ cls, texts = [], icon, iconCls = "" }) => {
+    const itemEl = barEl.createDiv({ cls: `status-bar-item ${cls}` });
+    if (icon) setIcon(itemEl.createSpan({ cls: `status-bar-item-icon ${iconCls}` }), icon);
+    for (const text of texts) itemEl.createSpan({ cls: "status-bar-item-segment", text });
+    return itemEl;
+  };
+}
+
+function drawStatusBarSample(plugin, sampleEl) {
+  const addItem = createSampleStatusBar(sampleEl);
+  for (const item of STATUS_BAR_SAMPLE) {
+    if (item.requires?.isMet(plugin.app) ?? true) addItem(item);
+  }
+  const fontEl = addItem({ cls: "interface-tweaks-font-button", icon: FONT_SIZE_ICON, texts: [String(plugin.fontSizeButton.currentSize())] });
+  const zoomEl = addItem({ cls: "interface-tweaks-zoom-button", icon: ZOOM_ICON, texts: [`${ZOOM_DEFAULT}%`] });
+  const refresh = () => {
+    fontEl.toggle(plugin.settings.fontSizeButton);
+    zoomEl.toggle(plugin.settings.zoomButton);
+  };
+  return { refresh };
+}
+
+/* The examples of what opens above a status bar item: the font size and zoom
+   panels, the word count tooltip and the Git menu, each over a bar with that
+   item, right edges aligned as in the window. A panel is made by the function
+   that makes the real one and looks as its tweak's CSS says; it stands
+   in the example instead of over the window. */
+function createPanelSample(sampleEl) {
+  const stageEl = sampleEl.createDiv();
+  Object.assign(stageEl.style, {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-end",
+    justifyContent: "flex-end",
+    gap: `${PANEL_GAP}px`,
+    width: "max-content",
+    maxWidth: "100%",
+    margin: "0 auto",
+  });
+  return stageEl;
+}
+
+// Its controls work, but the size is the example's own: Obsidian's stays as it is
+function drawFontSizeSample(plugin, sampleEl) {
+  const stageEl = createPanelSample(sampleEl);
+  let size = plugin.fontSizeButton.currentSize();
+  const setSize = (newSize) => {
+    size = newSize;
+    buttonEl.lastElementChild.setText(String(size));
+    showFontSize(panel, size);
+  };
+  const panel = createFontSizePanel(stageEl, {
+    step: (direction) => setSize(steppedFontSize(size, direction, plugin.settings)),
+    set: setSize,
+  });
+  panel.panelEl.style.position = "static";
+  const addItem = createSampleStatusBar(stageEl);
+  addItem(WORD_COUNT_SAMPLE_ITEM);
+  const buttonEl = addItem({ cls: "interface-tweaks-font-button", icon: FONT_SIZE_ICON, texts: [""] });
+  const refresh = () => {
+    const { settings } = plugin;
+    panel.panelEl.toggle(settings.fontSizeButton);
+    buttonEl.toggle(settings.fontSizeButton);
+    limitFontSizeSlider(panel.sliderEl, settings);
+    setSize(size);
+    keepHeight(stageEl);
+  };
+  return { refresh };
+}
+
+// As above: the zoom is the example's own. The panel of a file that is not a note, which has the Fit button
+function drawZoomSample(plugin, sampleEl) {
+  const stageEl = createPanelSample(sampleEl);
+  let zoom = ZOOM_DEFAULT;
+  const setZoom = (newZoom) => {
+    zoom = newZoom;
+    buttonEl.lastElementChild.setText(`${zoom}%`);
+    showZoom(panel, zoom);
+  };
+  const panel = createZoomPanel(stageEl, {
+    step: (direction) => setZoom(steppedZoom(zoom, direction, plugin.settings)),
+    set: setZoom,
+    fit: () => setZoom(ZOOM_DEFAULT),
+  });
+  panel.panelEl.style.position = "static";
+  const addItem = createSampleStatusBar(stageEl);
+  addItem(WORD_COUNT_SAMPLE_ITEM);
+  const buttonEl = addItem({ cls: "interface-tweaks-zoom-button", icon: ZOOM_ICON, texts: [""] });
+  const refresh = () => {
+    panel.panelEl.toggle(plugin.settings.zoomButton);
+    buttonEl.toggle(plugin.settings.zoomButton);
+    setZoom(zoom);
+    keepHeight(stageEl);
+  };
+  return { refresh };
+}
+
+// The lines WordCountDetails.tooltipText gives for a short note
+const WORD_COUNT_SAMPLE_TOOLTIP = [
+  "Reading view:",
+  ...WORD_COUNT_SAMPLE_ITEM.texts,
+  "24 lines",
+  "8 paragraphs",
+  "Source view:",
+  "262 words",
+  "1720 characters",
+  "41 lines",
+  "14 paragraphs",
+  "Total:",
+  "2 figures",
+  "5 links (4 internal, 1 web)",
+].join("\n");
+
+// Its first lines, for the small version
+const WORD_COUNT_SAMPLE_SMALL_TOOLTIP = ["Reading view:", ...WORD_COUNT_SAMPLE_ITEM.texts, "…"].join("\n");
+
+function drawWordCountTooltip(plugin, sampleEl, tooltipText) {
+  const stageEl = createPanelSample(sampleEl);
+  stageEl.style.alignItems = "center"; // a tooltip stands over the middle of its item
+  const delayEl = stageEl.createDiv({ cls: "setting-item-description" });
+  const tooltipEl = stageEl.createDiv({ cls: `tooltip mod-top ${STYLED_TOOLTIP_CLASS}`, text: tooltipText });
+  Object.assign(tooltipEl.style, { position: "relative", left: "auto", transform: "none", animation: "none" });
+  tooltipEl.createDiv({ cls: "tooltip-arrow" });
+  plugin.styledTooltips.styleTooltip(tooltipEl);
+  createSampleStatusBar(stageEl)(WORD_COUNT_SAMPLE_ITEM);
+  const refresh = () => {
+    const { wordCountDetails, wordCountDelay } = plugin.settings;
+    delayEl.setText(`With the pointer on the word count for ${wordCountDelay} ms`);
+    for (const el of [delayEl, tooltipEl]) el.toggle(wordCountDetails);
+    keepHeight(stageEl);
+  };
+  return { refresh };
+}
+
+const drawWordCountSample = (plugin, sampleEl) =>
+  drawTwoSizes(
+    sampleEl,
+    (el) => drawWordCountTooltip(plugin, el, WORD_COUNT_SAMPLE_TOOLTIP),
+    (el) => drawWordCountTooltip(plugin, el, WORD_COUNT_SAMPLE_SMALL_TOOLTIP)
+  );
+
+const GIT_SAMPLE_SMALL_WIDTH = "480px"; // room for the menu's buttons in three columns
+
+function drawGitMenu(plugin, sampleEl, isSmall) {
+  const stageEl = createPanelSample(sampleEl);
+  const panelEl = createGitPanel(stageEl, BRANCH_SAMPLE_NAME, () => {});
+  if (isSmall) {
+    Object.assign(panelEl.style, { width: GIT_SAMPLE_SMALL_WIDTH, maxWidth: "100%", boxSizing: "border-box" });
+    Object.assign(panelEl.lastElementChild.style, { display: "grid", gridTemplateColumns: "repeat(3, 1fr)" });
+  }
+  panelEl.style.position = "static";
+  panelEl.inert = true; // a picture of the menu: its buttons do nothing here
+  createSampleStatusBar(stageEl)(BRANCH_SAMPLE_ITEM);
+  const refresh = () => {
+    panelEl.toggle(plugin.settings.gitMenu);
+    keepHeight(stageEl);
+  };
+  return { refresh };
+}
+
+const drawGitMenuSample = (plugin, sampleEl) =>
+  drawTwoSizes(
+    sampleEl,
+    (el) => drawGitMenu(plugin, el, false),
+    (el) => drawGitMenu(plugin, el, true)
+  );
+
+// A comma-separated setting, as lists were saved until 3.10.0, as its entries
+const commaList = (text) =>
+  text
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+// A folder path without spaces or slashes at its ends
+const cleanFolder = (text) => text.trim().replace(/^\/+|\/+$/g, "");
+
+const folderPaths = ({ app }) => app.vault.getAllFolders(false).map((folder) => folder.path);
+
+// The parts the two folder lists of the hyphenation share
+const FOLDER_LIST = {
+  default: [],
+  clean: cleanFolder,
+  choices: folderPaths,
+  placeholder: "Folder",
+  addText: "Type or choose a folder first.",
+  emptyText: "No folders yet.",
+  describe: (path, { app }) => (app.vault.getFolderByPath(path) === null ? "Not in this vault" : ""),
+};
+
+/* ---- Notes left out of the justification and of the hyphenation ---- */
+
+/* Notes left out (2026-12-30). Two settings pages, "Not justified" and
+   "Not hyphenated", each a switch with four lists: files, folders, tags and
+   properties. The switch's key and a kind's key give the key of its list
+   (noJustify + Files). A note is left out when any entry of a page's lists
+   matches it; the two pages know nothing of each other. */
+const NO_JUSTIFY_KEY = "noJustify";
+const NO_HYPHEN_KEY = "noHyphen";
+const NOT_JUSTIFIED_CLASS = "interface-tweaks-not-justified"; // on the view of a note left out, read by CSS_NOT_JUSTIFIED
+
+// A tag as saved: without #; "" for a text that cannot be one tag
+function cleanTag(text) {
+  const tag = text.trim().replace(/^#+|\/+$/g, "");
+  return /[\s,]/.test(tag) ? "" : tag;
+}
+
+// "name" or "name: value" in its two parts, split at the first colon; value: ""
+// for a name alone
+function propertyParts(text) {
+  const colonAt = text.indexOf(":");
+  if (colonAt < 0) return { name: text.trim(), value: "" };
+  return { name: text.slice(0, colonAt).trim(), value: text.slice(colonAt + 1).trim() };
+}
+
+// A property as saved: "name" or "name: value"; "" without a name
+function cleanProperty(text) {
+  const { name, value } = propertyParts(text);
+  return name === "" || value === "" ? name : `${name}: ${value}`;
+}
+
+// A property's value as texts: one per item of a list, none for an empty
+// property or one with properties of its own
+const propertyTexts = (value) =>
+  [value]
+    .flat(Infinity)
+    .filter((item) => item !== undefined && typeof item !== "object") // null is an "object" too
+    .map((item) => String(item).trim());
+
+// The tags in a note's frontmatter, without #: a list, or one text with spaces
+// or commas between them
+function frontmatterTags(frontmatter) {
+  const key = Object.keys(frontmatter ?? {}).find((name) => name.toLowerCase() === "tags"); // as Obsidian finds it (1.16.2 app.js)
+  if (key === undefined) return [];
+  const value = frontmatter[key];
+  const texts = typeof value === "string" ? value.split(/[\s,]+/) : propertyTexts(value);
+  return texts.map((text) => text.replace(/^#/, "")).filter((tag) => tag !== "");
+}
+
+// What the entries are compared with; lower case, except the path
+function noteFacts(path, frontmatter) {
+  const properties = Object.entries(frontmatter ?? {}).map(([name, value]) => ({
+    name: name.toLowerCase(),
+    values: propertyTexts(value).map((text) => text.toLowerCase()),
+  }));
+  return { path, tags: frontmatterTags(frontmatter).map((tag) => tag.toLowerCase()), properties };
+}
+
+// Every note's frontmatter, for the choices of a list
+const vaultFrontmatters = ({ app }) =>
+  app.vault.getMarkdownFiles().map((file) => app.metadataCache.getFileCache(file)?.frontmatter ?? {});
+
+// A choice that would be saved as another text could not match, so it is not offered
+const usableChoices = (choices, clean) => [...new Set(choices)].filter((choice) => choice !== "" && clean(choice) === choice);
+
+/* The four kinds of entries. clean: an entry's text as saved; idOf: equal
+   for entries that mean the same; isMatch(facts, entry): whether a note
+   (noteFacts) matches; the rest are the texts and parts of its list (see
+   GROUPS). */
+const EXCLUSION_KINDS = [
+  {
+    key: "Files",
+    noun: "file",
+    clean: cleanFolder,
+    idOf: (entry) => entry,
+    isMatch: ({ path }, entry) => path === entry,
+    choices: ({ app }) => app.vault.getMarkdownFiles().map((file) => file.path),
+    placeholder: "Note",
+    addText: "Type or choose a note first.",
+    short: "Single notes, by path.",
+    details: ["The entry follows the note when you rename or move it in Obsidian."],
+  },
+  {
+    key: "Folders",
+    noun: "folder",
+    clean: cleanFolder,
+    idOf: (entry) => entry,
+    isMatch: ({ path }, entry) => path.startsWith(`${entry}/`),
+    choices: folderPaths,
+    placeholder: "Folder",
+    addText: "Type or choose a folder first.",
+    short: "All notes in a folder and its subfolders.",
+    details: ["The entry follows the folder when you rename or move it in Obsidian."],
+  },
+  {
+    key: "Tags",
+    noun: "tag",
+    clean: cleanTag,
+    idOf: (entry) => cleanTag(entry).toLowerCase(),
+    isMatch: ({ tags }, entry) => {
+      const wanted = entry.toLowerCase();
+      return tags.some((tag) => tag === wanted || tag.startsWith(`${wanted}/`));
+    },
+    // With # so that typing it finds them too
+    choices: (plugin) => usableChoices(vaultFrontmatters(plugin).flatMap(frontmatterTags), cleanTag).map((tag) => `#${tag}`),
+    placeholder: "Tag",
+    addText: "Type or choose one tag, without spaces or commas.",
+    short: "Notes with a tag in their properties.",
+    details: [
+      "Type a tag with or without #. Upper and lower case do not matter.",
+      "The tag book also covers book/novel.",
+      "A tag inside the text of a note does not count.",
+    ],
+  },
+  {
+    key: "Properties",
+    noun: "property",
+    clean: cleanProperty,
+    idOf: (entry) => entry.toLowerCase(),
+    isMatch: ({ properties }, entry) => {
+      const wanted = propertyParts(entry.toLowerCase());
+      return properties.some(
+        ({ name, values }) => name === wanted.name && (wanted.value === "" || values.includes(wanted.value))
+      );
+    },
+    choices: (plugin) => {
+      const texts = vaultFrontmatters(plugin).flatMap((frontmatter) =>
+        Object.entries(frontmatter).flatMap(([name, value]) => [name, ...propertyTexts(value).map((text) => `${name}: ${text}`)])
+      );
+      return usableChoices(texts, cleanProperty);
+    },
+    placeholder: "name or name: value",
+    addText: "Type or choose a property first.",
+    short: "Notes with a property, or with one value of it.",
+    details: [
+      "A name alone, such as status, covers every note that has the property.",
+      "A name and a value, such as status: draft, covers the notes where it has that value. In a property with several values, one of them is enough.",
+      "Upper and lower case do not matter.",
+    ],
+  },
+];
+
+const exclusionKey = (switchKey, kind) => `${switchKey}${kind.key}`;
+
+// The entries of a page that match a note, as [{ kind, entry }]; the switch is
+// not looked at
+const matchingEntries = (settings, switchKey, facts) =>
+  EXCLUSION_KINDS.flatMap((kind) =>
+    settings[exclusionKey(switchKey, kind)].filter((entry) => kind.isMatch(facts, entry)).map((entry) => ({ kind, entry }))
+  );
+
+/* The lists of both pages, as the settings page saves them: usable texts,
+   once each. Anything but an array gets the default (withRightTypes). */
+function cleanExclusionLists(data) {
+  for (const switchKey of [NO_JUSTIFY_KEY, NO_HYPHEN_KEY]) {
+    for (const kind of EXCLUSION_KINDS) {
+      const key = exclusionKey(switchKey, kind);
+      if (!Array.isArray(data[key])) continue;
+      const entries = data[key].filter((entry) => typeof entry === "string").map(kind.clean);
+      const ids = entries.map(kind.idOf);
+      data[key] = entries.filter((entry, index) => entry !== "" && ids.indexOf(ids[index]) === index);
+    }
+  }
+}
+
+// A path after the file or folder at oldPath moved to newPath: its own, or one under it
+function movedPath(path, oldPath, newPath) {
+  if (path === oldPath) return newPath;
+  return path.startsWith(`${oldPath}/`) ? newPath + path.slice(oldPath.length) : path;
+}
+
+const entryCount = (count) => (count === 1 ? "1 entry" : `${count} entries`);
+const noteCount = (count) => (count === 1 ? "1 note" : `${count} notes`);
+
+/* Keeps the open notes in line with the two pages. Not justified: a class on
+   the note's view. Not hyphenated: the post-processor asks isLeftOut, and an
+   open note is rendered again when the answer for it changes, as after a new
+   tag. A changed list renders every open note again (hyphSignature), since
+   a note can also show parts of the notes it embeds. */
+class NoteExclusions {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.vaultFacts = null; // see factsOfVault
+    this.forgetRendered();
+    this.renderChangedSoon = debounce(() => this.renderChanged(), RERENDER_DELAY_MS, true);
+    const { workspace, metadataCache, vault } = plugin.app;
+    const followNotes = () => {
+      this.follow();
+      this.renderChangedSoon();
+    };
+    plugin.registerEvent(workspace.on("layout-change", () => this.follow()));
+    plugin.registerEvent(workspace.on("file-open", () => this.follow()));
+    plugin.registerEvent(metadataCache.on("changed", followNotes));
+    // At startup a note can be open before the note index is loaded
+    plugin.registerEvent(metadataCache.on("resolved", followNotes));
+    plugin.registerEvent(
+      vault.on("rename", (file, oldPath) => {
+        this.followRename(file.path, oldPath);
+        followNotes();
+      })
+    );
+  }
+
+  factsOf(file) {
+    return noteFacts(file.path, this.plugin.app.metadataCache.getFileCache(file)?.frontmatter);
+  }
+
+  isLeftOut(switchKey, file) {
+    const { settings } = this.plugin;
+    return settings[switchKey] && matchingEntries(settings, switchKey, this.factsOf(file)).length > 0;
+  }
+
+  eachOpenNote(visit) {
+    this.plugin.app.workspace.iterateAllLeaves(({ view }) => {
+      if (view instanceof MarkdownView) visit(view);
+    });
+  }
+
+  // Set or clear the class on every open note
+  follow() {
+    this.eachOpenNote((view) => {
+      const isLeftOut = view.file !== null && this.isLeftOut(NO_JUSTIFY_KEY, view.file);
+      view.containerEl.classList.toggle(NOT_JUSTIFIED_CLASS, isLeftOut);
+    });
+  }
+
+  release() {
+    this.eachOpenNote((view) => view.containerEl.classList.remove(NOT_JUSTIFIED_CLASS));
+  }
+
+  // The post-processor's question: is this note left out of the hyphenation?
+  // The answer is remembered for renderChanged
+  isRenderedWithoutHyphens(file) {
+    const isLeftOut = this.isLeftOut(NO_HYPHEN_KEY, file);
+    const answers = this.renderedAnswers.get(file) ?? new Set();
+    this.renderedAnswers.set(file, answers.add(isLeftOut));
+    return isLeftOut;
+  }
+
+  // Every open note is about to be rendered again
+  forgetRendered() {
+    /* File -> the answers its blocks were rendered with. Both can be there:
+       Reading view renders a note block by block, and after an edit only
+       the blocks that changed. */
+    this.renderedAnswers = new WeakMap();
+  }
+
+  // A note and the ones it embeds, also through each other: all that its view can show
+  shownFiles(file, found = new Set()) {
+    if (found.has(file)) return found;
+    found.add(file);
+    const { metadataCache } = this.plugin.app;
+    for (const { link } of metadataCache.getFileCache(file)?.embeds ?? []) {
+      const embedded = metadataCache.getFirstLinkpathDest(getLinkpath(link), file.path);
+      if (embedded?.extension === NOTE_EXTENSION) this.shownFiles(embedded, found);
+    }
+    return found;
+  }
+
+  // Render the open notes again that show a block, of their own or embedded,
+  // rendered with an answer no longer right
+  renderChanged() {
+    if (this.plugin.isUnloaded) return;
+    const views = [];
+    const staleFiles = new Set();
+    this.eachOpenNote((view) => {
+      if (view.file === null) return;
+      const stale = [...this.shownFiles(view.file)].filter((file) =>
+        this.renderedAnswers.get(file)?.has(!this.isLeftOut(NO_HYPHEN_KEY, file))
+      );
+      if (stale.length === 0) return;
+      views.push(view);
+      for (const file of stale) staleFiles.add(file);
+    });
+    for (const file of staleFiles) this.renderedAnswers.delete(file);
+    for (const view of views) view.previewMode?.rerender(true);
+  }
+
+  /* The entries follow a renamed or moved file or folder, also while the
+     switch is off. A set: the new path can already be in the list. */
+  followRename(newPath, oldPath) {
+    const { plugin } = this;
+    const { settings } = plugin;
+    let isChanged = false;
+    for (const switchKey of [NO_JUSTIFY_KEY, NO_HYPHEN_KEY]) {
+      for (const key of [`${switchKey}Files`, `${switchKey}Folders`]) {
+        const moved = settings[key].map((path) => movedPath(path, oldPath, newPath));
+        if (moved.every((path, index) => path === settings[key][index])) continue;
+        settings[key] = [...new Set(moved)];
+        isChanged = true;
+      }
+    }
+    if (!isChanged) return;
+    plugin
+      .save()
+      .then(() => plugin.settingTab?.update())
+      .catch((error) => console.error(`${plugin.manifest.name}: could not save`, error));
+  }
+
+  // ---- What the settings pages say ----
+
+  /* The facts of every note. Read once for all the counts of a page, which
+     is drawn in one step, and dropped right after it. */
+  factsOfVault() {
+    if (this.vaultFacts === null) {
+      this.vaultFacts = this.plugin.app.vault.getMarkdownFiles().map((file) => this.factsOf(file));
+      Promise.resolve().then(() => {
+        this.vaultFacts = null;
+      });
+    }
+    return this.vaultFacts;
+  }
+
+  // How many notes match at least one of the entries of one kind
+  countMatches(kind, entries) {
+    if (entries.length === 0) return 0;
+    return this.factsOfVault().filter((facts) => entries.some((entry) => kind.isMatch(facts, entry))).length;
+  }
+
+  countEntries(switchKey) {
+    return EXCLUSION_KINDS.reduce((sum, kind) => sum + this.plugin.settings[exclusionKey(switchKey, kind)].length, 0);
+  }
+
+  // The line under an entry. A path can be there and match no note: an empty
+  // folder, a file that is not a note
+  describeEntry(kind, entry) {
+    const count = this.countMatches(kind, [entry]);
+    const isPath = kind.key === "Files" || kind.key === "Folders";
+    const isInVault = count > 0 || (isPath && this.plugin.app.vault.getAbstractFileByPath(entry) !== null);
+    return isInVault ? noteCount(count) : "Not in this vault";
+  }
+
+  // The title above a list: "Tags: 2 entries, 19 notes"
+  listTitle(switchKey, kind) {
+    const entries = this.plugin.settings[exclusionKey(switchKey, kind)];
+    if (entries.length === 0) return kind.key;
+    return `${kind.key}: ${entryCount(entries.length)}, ${noteCount(this.countMatches(kind, entries))}`;
+  }
+
+  // The answer of "Check a note"; path: "" for none chosen
+  checkText(switchKey, path) {
+    if (path === "") return "Choose a note to see whether it is left out, and by which entry.";
+    const { app, settings } = this.plugin;
+    const file = app.vault.getFileByPath(path);
+    if (file?.extension !== NOTE_EXTENSION) return "There is no note with this path.";
+    if (!settings[switchKey]) return "Not left out: Leave notes out is off.";
+    const matches = matchingEntries(settings, switchKey, this.factsOf(file));
+    if (matches.length === 0) return "Not left out: no entry matches it.";
+    return `Left out by ${matches.map(({ kind, entry }) => `the ${kind.noun} ${entry}`).join(" and ")}.`;
+  }
+}
+
+// A typed path of a note as saved: the file explorer leaves .md out, so it can
+// be missing. A folder can have the same name
+function cleanNotePath(text, { app }) {
+  const path = cleanFolder(text);
+  const withExtension = `${path}.${NOTE_EXTENSION}`;
+  const isWithout = app.vault.getFileByPath(path) === null && app.vault.getFileByPath(withExtension) !== null;
+  return isWithout ? withExtension : path;
+}
+
+/* A page as a group of GROUPS. done: what is not done to the notes left out,
+   as in the page's name; within, heading: the page and the zone where its row
+   stands; leavesOut marks the item for ExclusionSettingTab. */
+const exclusionPage = ({ switchKey, done, desc, switchShort, switchDesc, css, draw }) => ({
+  name: `Not ${done}`,
+  within: { page: "Text", heading: "Word breaks" },
+  desc,
+  preview: { draw }, // not `stays`: 2026-12-30
+  items: [
+    {
+      key: switchKey,
+      heading: "Exclusions",
+      name: "Leave notes out",
+      short: switchShort,
+      desc: switchDesc,
+      css,
+      leavesOut: true,
+      lists: EXCLUSION_KINDS.map((kind) => ({
+        key: exclusionKey(switchKey, kind),
+        kind,
+        name: `${kind.key} not ${done}`,
+        short: kind.short,
+        desc: [kind.short, "", ...kind.details],
+        default: [],
+        clean: kind.key === "Files" ? cleanNotePath : kind.clean,
+        idOf: kind.idOf,
+        choices: kind.choices,
+        placeholder: kind.placeholder,
+        addText: kind.addText,
+        emptyText: `No ${kind.key.toLowerCase()} yet.`,
+        describe: (entry, { noteExclusions }) => noteExclusions?.describeEntry(kind, entry),
+      })),
+    },
+  ],
+});
+
+/* The examples: any other note beside a note left out, in columns so narrow
+   that the gaps between words, or the split words, show. */
+const EXCLUSION_SAMPLE_WIDTH = "230px";
+const EXCLUSION_SAMPLE_TEXTS = [
+  "The internationalization of software involves characteristically long words, extraordinary responsibilities and considerable documentation.",
+  "Straightforward explanations are understandable without specialized terminology.",
+];
+
+// Two sample notes side by side; returns, per note, its
+// column, its caption and its paragraphs
+function drawExclusionColumns(sampleEl) {
+  const columnsEl = sampleEl.createDiv();
+  Object.assign(columnsEl.style, { display: "flex", flexWrap: "wrap", justifyContent: "space-evenly", gap: "var(--size-4-4)" });
+  const addNote = () => {
+    const columnEl = columnsEl.createDiv();
+    columnEl.style.width = EXCLUSION_SAMPLE_WIDTH;
+    const captionEl = columnEl.createDiv({ cls: "setting-item-description" });
+    Object.assign(captionEl.style, { textAlign: "center", marginBottom: "var(--size-4-2)" });
+    const paragraphEls = EXCLUSION_SAMPLE_TEXTS.map((text) => createEl("p", { text }));
+    fillSampleNote(createSampleNote(columnEl), paragraphEls);
+    return { columnEl, captionEl, paragraphEls };
+  };
+  const [otherNote, leftOutNote] = [addNote(), addNote()];
+  otherNote.captionEl.setText("Any other note");
+  return { otherNote, leftOutNote };
+}
+
+const leftOutCaption = (isOn) => (isOn ? "A note left out" : "A note left out, while the switch is off");
+
+/* The justification is set on the paragraphs, so the two notes differ also
+   while Text alignment is on Ragged right */
+function drawNotJustifiedSample(plugin, sampleEl) {
+  const { otherNote, leftOutNote } = drawExclusionColumns(sampleEl);
+  const justify = ({ paragraphEls }, isJustified) => {
+    for (const paragraphEl of paragraphEls) paragraphEl.style.textAlign = isJustified ? "justify" : "";
+  };
+  justify(otherNote, true);
+  const refresh = () => {
+    const isOn = plugin.settings[NO_JUSTIFY_KEY];
+    leftOutNote.captionEl.setText(leftOutCaption(isOn));
+    leftOutNote.columnEl.classList.toggle(NOT_JUSTIFIED_CLASS, isOn); // as follow() does with a real note
+    justify(leftOutNote, !isOn);
+  };
+  return { refresh };
+}
+
+// Split by the real hyphenation, in English, also while Hyphenation is off
+function drawNotHyphenatedSample(plugin, sampleEl) {
+  const { otherNote, leftOutNote } = drawExclusionColumns(sampleEl);
+  const setTexts = ({ paragraphEls }, isHyphenated) => {
+    const textOf = isHyphenated ? plugin.textHyphenator(plugin.hyphenators.en) : (text) => text;
+    paragraphEls.forEach((paragraphEl, index) => paragraphEl.setText(textOf(EXCLUSION_SAMPLE_TEXTS[index])));
+  };
+  const refresh = () => {
+    const isOn = plugin.settings[NO_HYPHEN_KEY];
+    leftOutNote.captionEl.setText(leftOutCaption(isOn));
+    setTexts(otherNote, true);
+    setTexts(leftOutNote, !isOn);
+  };
+  return { refresh };
+}
+
+/* The tags, folders and files a color rule can name. getTags (internal,
+   1.16.2) gives { "#tag": count }; without it no tags are offered, and they
+   can still be typed. */
+const ruleTargetChoices = (plugin) => [
+  ...Object.keys(plugin.app.metadataCache.getTags?.() ?? {}),
+  ...folderPaths(plugin).map((path) => `${path}/`),
+  ...plugin.app.vault.getFiles().map((file) => file.path),
+];
+
+function drawRuleEntry(row, rule, replace, plugin) {
+  addColorButton(row, plugin.app, {
+    ...fileColorWindowOptions([rule.target]),
+    value: rule.color,
+    onSave: (color) => replace({ ...rule, color }),
+  });
+  if (colorCss(rule.color) === null) row.setErrorMessage("Not a valid color: this rule is skipped.");
+}
+
+/* The tab in Settings: the shared one, and for an item of GROUPS with a
+   `preview` ({ draw, stays }, as a group's) an example right above its box.
+   Every example stays in view until the next one takes its place
+   (2026-12-30), so the one in view belongs to the settings under it.
+   The item's heading stands above its example. */
+class InterfaceSettingTab extends TweaksSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.itemPreviews = new Set(); // the SettingsPreviews of the open page, without the one at its top
+    this.itemPreviewHeights = new Map(); // item key -> px, of its example when it was released last
+  }
+
+  // As in the shared tab: Obsidian does not promise to run a row's cleanup when the window goes
+  hide() {
+    for (const preview of this.itemPreviews) preview.release();
+    this.itemPreviews.clear();
+    super.hide();
+  }
+
+  groupBoxes(group) {
+    const items = new Map(group.items.filter((item) => item.preview).map((item) => [item.key, item]));
+    return super.groupBoxes(group).flatMap((box) => {
+      const item = items.get(box.id);
+      return item === undefined ? [box] : [this.itemPreviewBox(item), { ...box, heading: undefined }];
+    });
+  }
+
+  itemPreviewBox(item) {
+    const id = `${item.key}-preview`;
+    return {
+      type: "group",
+      id,
+      heading: item.heading,
+      items: [
+        {
+          name: "Example",
+          id,
+          searchable: false, // Obsidian's settings search leaves it out
+          render: (row, box) => this.drawItemPreview(item, row, box),
+        },
+      ],
+    };
+  }
+
+  // Fill the example's row; returns its cleanup, which Obsidian runs before a redraw and when the page is left
+  drawItemPreview(item, row, box) {
+    row.infoEl.style.display = "none";
+    row.controlEl.style.display = "none";
+    outlinePreviewBox(box.listEl);
+    const height = this.itemPreviewHeights.get(item.key) ?? 0;
+    const preview = new SettingsPreview(this.plugin, item.preview, row.settingEl, height);
+    this.itemPreviews.add(preview);
+    return () => {
+      if (!this.itemPreviews.delete(preview)) return; // released by hide()
+      preview.stopStaying(); // the height kept for the next one is the full one
+      this.itemPreviewHeights.set(item.key, preview.el.offsetHeight);
+      preview.release();
+    };
+  }
+
+  refreshPreview() {
+    super.refreshPreview();
+    for (const preview of this.itemPreviews) preview.refreshSoon();
+  }
+}
+
 const GROUPS = [
   {
     name: "Text",
+    desc: "Width, alignment, spacing, hyphenation, side figures and callouts.",
+    preview: { draw: drawTextSample, stays: true },
     items: [
       {
         key: "widerText",
+        heading: "Text column",
         name: "Wider text",
         desc: [
           "Sets the width of the text column and its side margins.",
@@ -1700,7 +5224,7 @@ const GROUPS = [
         key: "textAlign",
         type: "dropdown",
         name: "Text alignment",
-        short: "Ragged right or justified paragraphs and list items, in Reading view.",
+        short: "Ragged right or justified paragraphs and list items. Reading view only.",
         desc: [
           "Aligns paragraphs and list items: ragged right or justified.",
           "",
@@ -1714,11 +5238,13 @@ const GROUPS = [
       },
       {
         key: "compactProse",
+        heading: "Spacing",
         name: "Compact prose spacing",
-        short: "Less space between plain paragraphs.",
+        short: "Less space between plain paragraphs. Reading view only.",
         desc: [
           "Less space between plain paragraphs.",
           "",
+          "Works in Reading view only: in the editor (Live Preview, Source mode) the paragraphs of the note stay as they are.",
           "Paragraphs with inline math follow Compact math spacing instead.",
         ],
         css: CSS_COMPACT_PROSE,
@@ -1729,8 +5255,11 @@ const GROUPS = [
       {
         key: "compactMath",
         name: "Compact math spacing",
+        short: "Less space around paragraphs with inline math and $$ formulas. Reading view only.",
         desc: [
           "Less space around paragraphs with inline math and around $$ formulas.",
+          "",
+          "Works in Reading view only: in the editor (Live Preview, Source mode) the paragraphs of the note stay as they are.",
         ],
         css: CSS_COMPACT_MATH,
         sliders: [
@@ -1740,8 +5269,9 @@ const GROUPS = [
       },
       {
         key: "hyphenation",
+        heading: "Word breaks",
         name: "Hyphenation",
-        short: "Long words split at line ends in Reading view, in English or Romanian by folder.",
+        short: "Long words split at line ends, in English or Romanian by folder. Reading view only.",
         desc: [
           "Splits long words at line ends with TeX patterns, with either alignment.",
           "Works in Reading view only; the editor (Live Preview, Source mode) stays as it is.",
@@ -1765,44 +5295,96 @@ const GROUPS = [
             default: "en",
           },
         ],
-        texts: [
+        lists: [
           {
+            ...FOLDER_LIST,
             key: "romanianFolders",
             name: "Romanian folders",
             short: "Folders hyphenated in Romanian.",
             desc: [
               "Vault folders whose notes are hyphenated with the Romanian patterns.",
               "",
-              "Comma-separated.",
+              "The order does not matter.",
             ],
-            default: "",
           },
           {
+            ...FOLDER_LIST,
             key: "englishFolders",
             name: "English folders",
             short: "Folders hyphenated in English.",
             desc: [
               "Vault folders whose notes are hyphenated with the English patterns.",
               "",
-              "Comma-separated. A folder listed inside another listed folder wins over it.",
+              "A folder listed inside another listed folder wins over it. The order does not matter.",
             ],
-            default: "",
           },
         ],
       },
       {
+        key: "sideFigures",
+        default: false, // its CSS spaces the paragraphs of every note wider, also of one without figures
+        heading: "Figures",
+        preview: { draw: drawSideFigureSample, stays: true },
+        name: "Side figures",
+        short: "Write |left or |right after the figure's name: ![[figure.svg|left]]. Reading view only.",
+        desc: [
+          "Puts a figure beside the text, on the left or on the right.",
+          "",
+          "How to mark a figure:",
+          "On the left: ![[figure.svg|left]]",
+          "On the right: ![[figure.svg|right]]",
+          "Its caption, if it has one, goes on the next line.",
+          "The text for the space beside it goes after an empty line.",
+          "",
+          "Works in Reading view only.",
+        ],
+        css: CSS_SIDE_FIGURES,
+        sliders: [
+          { key: "figWidth", name: "Figure width", unit: "%", min: 25, max: 65, step: 1, default: 45 },
+          { key: "figGap", name: "Gap between figure and text", unit: "em", min: 0.4, max: 3, step: 0.1, default: 1.4 },
+        ],
+      },
+      {
+        key: "sideFiguresFullRender",
+        name: "Keep notes with side figures fully rendered",
+        short: "Notes with side figures do not jump while you scroll. Reading view only.",
+        desc: [
+          "Notes with side figures stay rendered in full, so scrolling does not jump.",
+          "",
+          "Needs notes with side figures.",
+        ],
+      },
+      {
         key: "subtleCallouts",
+        heading: "Callouts",
         name: "Subtle callouts",
         desc: [
           "Every callout in paler colours; example and important ones in gray instead of purple and cyan.",
           "",
-          "The PDF export (md2pdf) prints the same colours.",
+          "Each of Obsidian's own types can have another colour below; the two strengths apply to it too.",
+          "",
+          "At 1 px the border is Obsidian's own, a faint line. At any other width it has the callout's own colour; 0 px removes it.",
+          "",
+          "The PDF export (md2pdf) prints the default colours, with corners and a border of its own, not the ones set below.",
         ],
         css: CSS_SUBTLE_CALLOUTS,
+        preview: { draw: drawCalloutSample, stays: true }, // of the next item too
         sliders: [
           { key: "calloutBg", name: "Background strength", unit: "%", min: 0, max: 20, step: 1, default: 6 },
           { key: "calloutTitle", name: "Title colour strength", unit: "%", min: 0, max: 100, step: 5, default: 60 },
+          { key: "calloutRadius", name: "Corner radius", unit: "px", min: 0, max: 24, step: 1, default: CALLOUT_RADIUS_DEFAULT },
+          { key: "calloutBorderWidth", name: "Border width", unit: "px", min: 0, max: 6, step: 1, default: CALLOUT_BORDER_WIDTH_DEFAULT },
         ],
+        colors: CALLOUT_TYPES.map(({ type, aliases, color }) => ({
+          key: CALLOUT_COLORS_KEY,
+          part: type,
+          name: `${capitalized(type)} callouts`,
+          short: aliases.length > 0 ? `Also ${aliases.join(" and ")}.` : undefined,
+          desc: aliases.length > 0 ? [`Also ${aliases.join(" and ")}.`] : undefined,
+          defaultColor: color,
+          hasStrength: false, // the two strength sliders above set it
+          drawPreview: (boxEl) => drawCalloutPreview(boxEl, type),
+        })),
       },
       {
         key: "calloutNoScroll",
@@ -1814,26 +5396,59 @@ const GROUPS = [
       },
     ],
   },
+  exclusionPage({
+    switchKey: NO_JUSTIFY_KEY,
+    done: "justified",
+    desc: "Notes that keep a ragged right edge. Reading view only.",
+    switchShort: "Notes that match an entry below keep a ragged right edge. Reading view only.",
+    switchDesc: [
+      "A note that matches any entry below is not justified.",
+      "",
+      "It matters while Text alignment, on the Text page, is on Justified. Works in Reading view only.",
+      "Turned off, every note is justified again and the lists are kept.",
+    ],
+    css: CSS_NOT_JUSTIFIED,
+    draw: drawNotJustifiedSample,
+  }),
+  exclusionPage({
+    switchKey: NO_HYPHEN_KEY,
+    done: "hyphenated",
+    desc: "Notes whose words are never split. Reading view only.",
+    switchShort: "In notes that match an entry below, no word is split. Reading view only.",
+    switchDesc: [
+      "A note that matches any entry below is not hyphenated.",
+      "",
+      "It matters while Hyphenation, on the Text page, is on. Works in Reading view only.",
+      "Turned off, every note is hyphenated again and the lists are kept.",
+    ],
+    draw: drawNotHyphenatedSample,
+  }),
   {
     name: "Code colors",
+    desc: "The colors of code blocks.",
+    // Not `stays`: 2026-12-30
+    preview: { draw: (plugin, sampleEl) => drawRenderedNote(plugin, sampleEl, CODE_SAMPLE) },
     items: [
       {
         key: CODE_CUSTOM_COLORS_KEY,
+        heading: "Palette",
         name: "Custom colors",
         desc: [
           "Your own color for each role of the palette, used by every language turned on below.",
-          "Each field takes any CSS color (#dfa0e6, rgb(...), a name); its reset button gives back the theme's color. Off, or with an empty or invalid field, the theme's color is used.",
+          "A role can have one color, or one for light and one for dark mode; its reset button gives back the theme's color. Off, the theme's colors are used.",
         ],
         default: false,
-        texts: CODE_COLOR_ROLES.map(({ key, name, default: themeColor }) => ({
-          key,
-          name,
-          desc: `Theme color: ${themeColor}`,
-          default: themeColor,
+        colors: CODE_COLOR_ROLES.map((colorRole) => ({
+          key: colorRole.key,
+          name: colorRole.name,
+          default: colorRole.default,
+          defaultColor: codeThemeColor(colorRole),
+          drawPreview: (boxEl, plugin) => drawCodeColorPreview(boxEl, plugin, colorRole.key),
         })),
       },
-      ...CODE_LANGUAGES.map((language) => ({
+      ...CODE_LANGUAGES.map((language, index) => ({
         key: language.key,
+        heading: index === 0 ? "Languages" : undefined, // one title over all of them
         name: language.name,
         desc: [
           `Code blocks marked ${language.fences.join(", ")} in a warm palette: purple keywords, blue functions, green strings, salmon variables, teal types, yellow numbers, gray operators, dim italic comments.`,
@@ -1846,9 +5461,12 @@ const GROUPS = [
   },
   {
     name: "Note tools",
+    desc: "Paragraph numbers, the Editing Toolbar and properties.",
+    preview: { draw: drawParagraphNumbersSample, stays: true },
     items: [
       {
         key: "paragraphNumbers",
+        heading: "Numbering",
         name: "Paragraph numbers",
         short: "A faint number beside each paragraph, turned on per note.",
         desc: [
@@ -1863,12 +5481,24 @@ const GROUPS = [
         ],
         css: CSS_PARAGRAPH_NUMBERS,
         sliders: [
+          {
+            key: "paraNumberSize",
+            name: "Number size",
+            desc: ["The size of the numbers, relative to the paragraph's text."],
+            unit: "%",
+            min: 50,
+            max: 100,
+            step: 5,
+            default: 75,
+          },
           { key: "paraNumberGap", name: "Gap between number and text", unit: "em", min: 0.2, max: 2, step: 0.1, default: 0.6 },
           { key: "paraNumberOpacity", name: "Number opacity", unit: "%", min: 20, max: 100, step: 5, default: 60 },
         ],
       },
       {
         key: "keepEditingToolbar",
+        heading: "Editing toolbar",
+        endsExample: true,
         name: "Keep the Editing Toolbar when the window loses focus",
         short: "The Editing Toolbar's top bar stays when Obsidian loses focus.",
         desc: [
@@ -1879,6 +5509,8 @@ const GROUPS = [
       },
       {
         key: "hiddenProperties",
+        heading: "Properties",
+        preview: { draw: drawPropertiesSample, stays: true }, // of the next item too
         name: "Hide chosen properties",
         short: "Properties named in a list are not shown in notes.",
         desc: [
@@ -1886,17 +5518,23 @@ const GROUPS = [
           "They stay in the file, so scripts and searches still read them.",
         ],
         css: CSS_HIDDEN_PROPERTIES,
-        texts: [
+        lists: [
           {
             key: "hiddenPropertyKeys",
             name: "Hidden properties",
             short: "Property names to hide.",
             desc: [
-              "Property names, as written in the frontmatter, separated by commas.",
+              "Property names, as written in the frontmatter.",
               "",
-              "Upper and lower case do not matter.",
+              "Upper and lower case do not matter, and neither does the order.",
             ],
-            default: "",
+            default: [],
+            clean: (text) => text.trim().toLowerCase(),
+            // Internal (1.16.2): name -> what Obsidian knows of the property; without it nothing is offered
+            choices: ({ app }) => Object.keys(app.metadataTypeManager?.getAllProperties?.() ?? {}),
+            placeholder: "Property",
+            addText: "Type or choose a property first.",
+            emptyText: "No properties yet.",
           },
         ],
       },
@@ -1913,9 +5551,12 @@ const GROUPS = [
   },
   {
     name: "Sidebars",
+    desc: "Hidden buttons and tabs, colors for files, hidden folders and files.",
+    preview: { draw: drawTabsSample, stays: true },
     items: [
       {
         key: "hideHelp",
+        heading: "Buttons and tabs",
         name: "Hide help button",
         desc: [
           "Hides the question mark next to the settings gear, bottom left.",
@@ -1955,30 +5596,99 @@ const GROUPS = [
       },
       {
         key: "fileColors",
+        heading: "File explorer",
+        preview: { draw: drawExplorerSample, stays: true }, // of the hidden folders and files too
         name: "File colors",
         short: "Colors files and folders in the file explorer, by rules.",
         desc: [
           "Colors the names of files and folders in the file explorer.",
           "",
           "How to use:",
-          "Right-click a file, a folder or a selection and choose Set color, or write the rules below.",
+          "Right-click a file, a folder or a selection and choose Set color, or add a rule below.",
           "A color set on a folder covers everything in it.",
         ],
-        texts: [
+        lists: [
           {
             key: FILE_COLOR_RULES_KEY,
             name: "Color rules",
-            short: "Tag, folder or file = color, separated by semicolons.",
+            short: "Tags, folders and files with a color. Between two tags, the lower one in the list wins.",
             desc: [
-              "Tag, folder or file = color, separated by semicolons.",
+              "Type or choose a tag, a folder or a file, then pick its color.",
               "",
-              "Example:",
-              "#moc = #d8cc96; projects/ = teal; notes/todo.md = rgb(200, 120, 120)",
+              "Which rule wins:",
+              "The most specific one: a file's own, then a tag's, then the deepest folder's.",
+              "The order matters only among tags: a note with two of them takes the color of the lower one in the list.",
               "",
-              "A folder ends with a slash. Any CSS color works; a rule with an invalid one is skipped.",
-              "The most specific rule wins: a file's own, then a tag's, then the deepest folder's.",
+              "To move a rule:",
+              "Drag it by its handle, or select it and press Alt + up or down arrow.",
             ],
-            default: "",
+            default: [],
+            textOf: (rule) => rule.target,
+            fullText: ({ target, color }) => `${target} (${colorText(colorParts(color))})`,
+            // Obsidian's tags ignore case
+            idOf: (target) => (target.startsWith("#") ? target.toLowerCase() : target),
+            clean: cleanRuleTarget,
+            choices: ruleTargetChoices,
+            placeholder: "#tag, folder/ or file",
+            addText: "Type or choose a tag, a folder or a file first.",
+            emptyText: "No rules yet.",
+            add: (target, plugin) => plugin.fileColors.askColor([target]),
+            describe: describeRule,
+            drawEntry: drawRuleEntry,
+          },
+        ],
+      },
+      {
+        key: "hideFolders",
+        name: "Hide folders",
+        short: "Chosen folders hidden from the file explorer.",
+        desc: [
+          "Hides the folders listed below from the file explorer.",
+          "They stay on disk: images in them still show in notes, and links still work.",
+        ],
+        default: false,
+        css: (settings) => CSS_HIDDEN_ROWS("folder", settings.hiddenFolders),
+        lists: [
+          {
+            key: "hiddenFolders",
+            name: "Hidden folders",
+            short: "Folder names or paths to hide.",
+            desc: [
+              "A name, such as attachments, hides every folder called that, at any depth.",
+              "A path, such as projects/attachments, hides only that folder.",
+              "For one folder at the top of the vault, start with a slash: /attachments.",
+              "",
+              "Upper and lower case matter.",
+            ],
+            default: [],
+            ...HIDDEN_LIST("folder", (vault) => vault.getAllFolders(false)),
+          },
+        ],
+      },
+      {
+        key: "hideFiles",
+        name: "Hide files",
+        short: "Chosen files hidden from the file explorer.",
+        desc: [
+          "Hides the files listed below from the file explorer.",
+          "They stay on disk, so other programs still read them, and search still finds them.",
+        ],
+        default: false,
+        css: (settings) => CSS_HIDDEN_ROWS("file", settings.hiddenFiles),
+        lists: [
+          {
+            key: "hiddenFiles",
+            name: "Hidden files",
+            short: "File names or paths to hide.",
+            desc: [
+              "A name, such as README.md, hides every file called that, at any depth.",
+              "A path, such as projects/README.md, hides only that file.",
+              "For one file at the top of the vault, start with a slash: /README.md.",
+              "",
+              "Write the name with its extension, .md for a note. Upper and lower case matter.",
+            ],
+            default: [],
+            ...HIDDEN_LIST("file", (vault) => vault.getFiles()),
           },
         ],
       },
@@ -1986,9 +5696,12 @@ const GROUPS = [
   },
   {
     name: "Status bar",
+    desc: "What it shows, and its font size, zoom and Git buttons.",
+    preview: { draw: drawStatusBarSample, stays: true },
     items: [
       {
         key: "hideBacklinks",
+        heading: "Hidden items",
         name: "Hide backlinks count",
         desc: [
           "Hides the number of backlinks.",
@@ -2039,6 +5752,8 @@ const GROUPS = [
       },
       {
         key: "androidStatusBar",
+        heading: "On Android",
+        endsExample: true,
         name: "Status bar on Android",
         short: "Shows the status bar on Android, above the bottom navigation bar.",
         desc: [
@@ -2051,6 +5766,8 @@ const GROUPS = [
       },
       {
         key: "fontSizeButton",
+        heading: "Font size",
+        preview: { draw: drawFontSizeSample, stays: true },
         name: "Font size button",
         short: "A status bar button that changes the font size.",
         desc: [
@@ -2059,11 +5776,21 @@ const GROUPS = [
           "How to use:",
           "Click it for up/down arrows and a slider.",
           "Click it again, or anywhere else, to close them.",
+          "",
+          "The limits and the step below apply to the slider, the arrows and the commands. Obsidian's own font size controls keep theirs.",
         ],
         css: CSS_FONT_SIZE_PANEL,
+        // The ranges keep min < FONT_SIZE_DEFAULT < max, inside the 10 to 30 px Obsidian accepts
+        sliders: [
+          { key: "fontSizeMin", name: "Smallest size", unit: "px", min: 10, max: 15, step: 1, default: 10 },
+          { key: "fontSizeMax", name: "Largest size", unit: "px", min: 17, max: 30, step: 1, default: 30 },
+          { key: "fontSizeStep", name: "Step", unit: "px", min: 1, max: 4, step: 1, default: 1 },
+        ],
       },
       {
         key: "zoomButton",
+        heading: "Zoom",
+        preview: { draw: drawZoomSample, stays: true },
         name: "Zoom button",
         short: "A status bar button that zooms the current tab.",
         desc: [
@@ -2072,14 +5799,38 @@ const GROUPS = [
           "",
           "How to use:",
           "Click it for up/down arrows and a zoom slider for the whole tab; outside notes, also a Fit button.",
-          "Outside notes, Ctrl + wheel zooms 5% per notch; in an image tab, toward the pointer.",
           "In an image tab, drag a picture larger than the tab to move it.",
         ],
         requires: [DOCX_PART, EPUB_PART],
         css: CSS_ZOOM_PANEL,
+        sliders: [
+          {
+            key: "zoomStep",
+            name: "Zoom step",
+            desc: ["How much one click on an arrow, one command or one notch of Ctrl + wheel zooms. The slider in the panel keeps its own step."],
+            unit: "%",
+            min: 1,
+            max: 25,
+            step: 1,
+            default: 5,
+          },
+        ],
+      },
+      {
+        key: "ctrlWheelZoom",
+        name: "Zoom with Ctrl + wheel",
+        short: "Ctrl + wheel zooms the current tab, outside notes.",
+        desc: [
+          "Ctrl + wheel zooms the current tab, outside notes; in an image tab, toward the pointer.",
+          "Works only while the Zoom button is on, and uses its zoom step.",
+          "",
+          "Off: Ctrl + wheel does what Obsidian does by itself; a PDF still zooms, in Obsidian's own steps.",
+        ],
       },
       {
         key: "wordCountDetails",
+        heading: "Word count",
+        preview: { draw: drawWordCountSample, stays: true },
         name: "Word count details on hover",
         short: "Detailed counts in a tooltip on the word count.",
         desc: [
@@ -2091,9 +5842,15 @@ const GROUPS = [
         ],
         requires: [WORD_COUNT_CORE],
         css: CSS_WORD_COUNT_DETAILS,
+        // From 100: setTooltip leaves out a delay of 0 (1.16.2 app.js), so an earlier one would stay
+        sliders: [
+          { key: "wordCountDelay", name: "Hover time before the tooltip", unit: "ms", min: 100, max: 3000, step: 100, default: 1000 },
+        ],
       },
       {
         key: "gitMenu",
+        heading: "Git",
+        preview: { draw: drawGitMenuSample, stays: true },
         name: "Git menu",
         short: "A menu of Git actions on the Git plugin's branch name.",
         desc: [
@@ -2109,9 +5866,12 @@ const GROUPS = [
   {
     // Tweaks of the PDF view only (the zoom button covers every file type, so it stays in Status bar)
     name: "PDF",
+    desc: "The page thumbnails.",
+    preview: { draw: drawPdfMarkerSample, stays: true },
     items: [
       {
         key: "pdfViewportMarker",
+        heading: "Thumbnails",
         name: "Viewport marker in PDF thumbnails",
         short: "Marks the part of each page in view on the PDF thumbnails.",
         desc: [
@@ -2127,6 +5887,17 @@ const GROUPS = [
         sliders: [
           { key: "pdfViewportMarkerStrength", name: "Marker strength", unit: "%", min: 50, max: 150, step: 5, default: 120 },
         ],
+        colors: [
+          {
+            key: "pdfViewportMarkerColor",
+            name: "Marker color",
+            short: "Default: Obsidian's accent color",
+            desc: ["Default: Obsidian's accent color", "", "Its strength follows the slider above."],
+            defaultColor: ACCENT_COLOR,
+            hasStrength: false,
+            drawPreview: drawPdfMarkerColorPreview,
+          },
+        ],
       },
     ],
   },
@@ -2135,25 +5906,119 @@ const GROUPS = [
 const ITEMS = GROUPS.flatMap((group) => group.items);
 
 /* Default value of every settings key: a dropdown starts on its `default`
-   option, a toggle is on unless its item says `default: false`, a slider,
-   a text field or a dropdown under a toggle has its own `default`. */
+   option, a toggle is on unless its item says `default: false`, a setting
+   under a toggle has its own `default`. */
 const DEFAULTS = Object.fromEntries([
   ...ITEMS.map((item) => [item.key, item.type === "dropdown" ? item.default : item.default !== false]),
   ...ITEMS.flatMap((item) => subSettings(item).map((sub) => [sub.key, sub.default])),
+  [DISABLED_COMMANDS_KEY, []],
 ]);
+
+const OTHER_SETTINGS = {}; // every setting is in GROUPS (see the settings-values block)
+
+const GROUPS_HEADING = "Tweaks"; // the title above the groups on the first settings page
+const REPO_URL = "https://github.com/tbularca/obsidian-interface-tweaks";
+
+/* The tab in Settings with the pages of the notes left out (exclusionPage).
+   On these pages every list has a titled box of its own, with its counts in
+   the title, and a last box checks a note. Their rows stand on another
+   page, at the end of the zone their `within` names (2026-12-30), not on
+   the first one. */
+class ExclusionSettingTab extends InterfaceSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.checkedPaths = new Map(); // switch key -> the path in the field of its "Check a note"
+    this.checkAnswers = new Set(); // per such row on the page, a function that brings its answer up to date
+  }
+
+  hide() {
+    this.checkAnswers.clear();
+    super.hide();
+  }
+
+  getSettingDefinitions() {
+    const [groupsBox, ...others] = super.getSettingDefinitions();
+    const inside = new Set(GROUPS.filter(({ within }) => within).map(({ name }) => name));
+    return [{ ...groupsBox, items: groupsBox.items.filter(({ name }) => !inside.has(name)) }, ...others];
+  }
+
+  // On the row that opens a page, the number of entries instead of On
+  groupValue(group) {
+    const item = group.items.find(({ leavesOut }) => leavesOut);
+    if (item === undefined || !this.plugin.settings[item.key]) return super.groupValue(group);
+    const count = this.plugin.noteExclusions.countEntries(item.key);
+    return count === 0 ? "None" : entryCount(count);
+  }
+
+  groupBoxes(group) {
+    const boxes = super.groupBoxes(group);
+    const pages = GROUPS.filter(({ within }) => within?.page === group.name);
+    if (pages.length === 0) return boxes;
+    const zoneStart = boxes.findIndex(({ heading }) => heading === pages[0].within.heading);
+    const nextZone = boxes.findIndex(({ heading }, index) => index > zoneStart && heading);
+    const items = pages.map((page) => this.groupPage(page));
+    return boxes.toSpliced(nextZone < 0 ? boxes.length : nextZone, 0, { type: "group", id: "inner-pages", items });
+  }
+
+  itemBoxes(item) {
+    if (!item.leavesOut) return super.itemBoxes(item);
+    const isOn = () => Boolean(this.plugin.settings[item.key]);
+    const listBoxes = item.lists.flatMap((list) => [
+      {
+        type: "group",
+        id: `${list.key}-add`,
+        heading: this.plugin.noteExclusions.listTitle(item.key, list.kind),
+        visible: isOn,
+        items: [this.subRow(item, list, (row) => this.drawListAdd(row, list))],
+      },
+      this.listBox(item, list),
+    ]);
+    return [
+      { type: "group", id: item.key, heading: item.heading, items: [this.itemRow(item)] },
+      ...listBoxes,
+      { type: "group", id: `${item.key}-check`, heading: "Check a note", items: [this.checkRow(item)] },
+    ];
+  }
+
+  // A text field that names a note; the answer is in the row's description
+  checkRow(item) {
+    return {
+      id: `${item.key}-check`,
+      name: "Is it left out?",
+      searchable: false, // nothing to set here
+      render: (row) => {
+        const path = () => this.checkedPaths.get(item.key) ?? "";
+        const showAnswer = () => row.setDesc(this.plugin.noteExclusions.checkText(item.key, path()));
+        const check = (text) => {
+          this.checkedPaths.set(item.key, cleanNotePath(text, this.plugin));
+          showAnswer();
+        };
+        row.descEl.setAttribute("aria-live", "polite"); // a screen reader says the new answer
+        row.addText((text) => {
+          text.inputEl.style.width = LIST_INPUT_WIDTH;
+          text.setPlaceholder("Note").setValue(path()).onChange(check);
+          const notes = EXCLUSION_KINDS.find(({ key }) => key === "Files");
+          new ListSuggest(this.app, text.inputEl, () => notes.choices(this.plugin), check);
+        });
+        showAnswer();
+        this.checkAnswers.add(showAnswer);
+        return () => this.checkAnswers.delete(showAnswer);
+      },
+    };
+  }
+
+  // A setting on the open page changed: the answers follow, as the examples do
+  refreshPreview() {
+    super.refreshPreview();
+    for (const showAnswer of this.checkAnswers) showAnswer();
+  }
+}
 
 // Folder-list settings and the language each one sets, in tie-break order (Romanian first)
 const HYPH_FOLDER_LISTS = [
   ["romanianFolders", "ro"],
   ["englishFolders", "en"],
 ];
-
-// A comma-separated folders setting as clean folder paths, without empty entries or edge slashes
-const folderList = (text) =>
-  String(text || "")
-    .split(",")
-    .map((folder) => folder.trim().replace(/^\/+|\/+$/g, ""))
-    .filter(Boolean);
 
 // Text the hyphenator leaves alone: a selector list for Element.closest()
 const HYPH_SKIP = [
@@ -2178,9 +6043,44 @@ const HYPH_SKIP = [
 const STYLE_ID_PREFIX = "interface-tweaks-"; // id of a tweak's <style> = prefix + its key
 const RERENDER_DELAY_MS = 400; // wait for a slider drag to settle before re-rendering
 
-// The warning in the reset-all modal (ResetAllModal, settings-tab block)
+// What the reset-all window says above the list of changes (TweaksSettingTab.askResetAll)
 const RESET_ALL_TEXT =
-  "Every toggle, slider, dropdown and text field goes back to its default, and the Romanian and English folder lists and the file color rules become empty. This cannot be undone.";
+  "Every toggle, slider, dropdown and color goes back to its default, and the lists become empty: Romanian folders, English folders, hidden properties, file color rules, hidden folders, hidden files and the notes left out. The current settings are backed up first; Restore an earlier version brings them back.";
+
+/* Until 3.10.0 a list was one text: the color rules separated by semicolons,
+   the others by commas. Read as before and made an array, with every rule
+   kept, also those with an invalid color. An array stays as it is, without
+   what cannot be an entry of it; anything else gives way to the default. */
+const OLD_LIST_READERS = {
+  [FILE_COLOR_RULES_KEY]: parseFileColorRules,
+  hiddenPropertyKeys: (text) => commaList(text).map((key) => key.toLowerCase()),
+  romanianFolders: (text) => commaList(text).map(cleanFolder).filter(Boolean),
+  englishFolders: (text) => commaList(text).map(cleanFolder).filter(Boolean),
+};
+
+function migrateLists(data) {
+  for (const [key, readOldList] of Object.entries(OLD_LIST_READERS)) {
+    const saved = data[key];
+    if (typeof saved === "string") {
+      data[key] = readOldList(saved);
+    } else if (Array.isArray(saved)) {
+      const textOf = (entry) => (key === FILE_COLOR_RULES_KEY ? entry?.target : entry);
+      data[key] = saved.filter((entry) => typeof textOf(entry) === "string");
+    } else {
+      delete data[key];
+    }
+  }
+}
+
+/* The hidden folders and files, as the settings page saves them: usable
+   texts, once each. Anything but an array gets the default (withRightTypes). */
+function cleanHiddenLists(data) {
+  for (const key of ["hiddenFolders", "hiddenFiles"]) {
+    if (!Array.isArray(data[key])) continue;
+    const entries = data[key].filter((entry) => typeof entry === "string").map(cleanHiddenEntry);
+    data[key] = [...new Set(entries)].filter((entry) => entry !== "");
+  }
+}
 
 /* Settings saved by 2.1.0 had a justifiedText toggle; 2.2.0 has the textAlign
    dropdown. Carry the old choice over, then drop the old key. */
@@ -2191,6 +6091,19 @@ function migrateOldSettings(data) {
   delete data.justifiedText;
   // 2.3.0 briefly opened every file at a saved zoom; dropped the same day (2026-11-13)
   delete data.zoomValue;
+}
+
+/* Valid settings from raw saved data: data.json, an export or a backup.
+   Works on a copy and never throws; what cannot be used gets its default.
+   The old forms are brought up to date first: a list was a text once, which
+   withRightTypes would leave out. */
+function settingsFrom(raw) {
+  const data = isPlainObject(raw) ? structuredClone(raw) : {};
+  migrateOldSettings(data);
+  migrateLists(data);
+  cleanHiddenLists(data);
+  cleanExclusionLists(data);
+  return Object.assign(freshDefault(DEFAULTS), withRightTypes(data));
 }
 
 // The text nodes under el, collected before any of them is changed
@@ -2207,16 +6120,15 @@ const hasInnerCapital = (word) => /\p{Lu}/u.test(word.slice(1));
 module.exports = class InterfaceTweaks extends Plugin {
   // Start: load the settings, then set up every tweak
   async onload() {
-    const data = (await this.loadData()) || {};
-    migrateOldSettings(data);
-    this.settings = Object.assign({}, DEFAULTS, data);
+    this.setUpSettings(await this.loadData());
     this.styleEls = new Map(); // key -> <style>, only for tweaks that are on
 
+    this.noteExclusions = new NoteExclusions(this); // before the hyphenation, which asks it
     this.setUpHyphenation();
 
     this.applyCss();
     this.addPaletteCommands();
-    this.addSettingTab(new TweaksSettingTab(this.app, this));
+    this.addSettingTab(new ExclusionSettingTab(this.app, this));
 
     // Font size button in the status bar: created once, shown or hidden in apply()
     this.fontSizeButton = new FontSizeButton(this);
@@ -2240,6 +6152,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     // File colors: one <style>, the explorer's menu and the note index followed while on
     this.fileColors = new FileColors(this);
     this.app.workspace.onLayoutReady(() => this.fileColors.setEnabled(this.settings.fileColors));
+    // Side figures: their notes kept fully rendered, one workspace listener while on
+    this.fullyRenderedNotes = new FullyRenderedNotes(this);
+    this.app.workspace.onLayoutReady(() => this.fullyRenderedNotes.setEnabled(this.settings.sideFiguresFullRender));
     // Viewport marker in PDF thumbnails: finds each PDF's viewer through the zoom button
     this.pdfViewportMarkers = new PdfViewportMarkers(this);
     this.app.workspace.onLayoutReady(() => this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker));
@@ -2263,11 +6178,23 @@ module.exports = class InterfaceTweaks extends Plugin {
     };
     this.registerMarkdownPostProcessor((el, context) => this.hyphenateEl(el, context.sourcePath));
     // A setting change re-renders the open notes: on adds soft hyphens, off removes them
-    this.rerenderSoon = debounce(() => this.rerenderAll(), RERENDER_DELAY_MS, true);
+    const rerender = () => {
+      this.noteExclusions.forgetRendered();
+      this.rerenderAll();
+    };
+    this.rerenderSoon = debounce(rerender, RERENDER_DELAY_MS, true);
     this.lastHyphSignature = this.hyphSignature();
   }
 
   // ---- shared: plugin-settings ----
+  /* Take in the saved settings (raw: what loadData gave), with what follows
+     them: their backups and the commands. First in onload. */
+  setUpSettings(raw) {
+    this.settings = settingsFrom(raw);
+    this.backups = new SettingsBackups(this);
+    this.pluginCommands = new PluginCommands(this);
+  }
+
   // Add, refresh or remove the <style> element of every tweak that has CSS
   applyCss() {
     for (const item of ITEMS) {
@@ -2288,14 +6215,50 @@ module.exports = class InterfaceTweaks extends Plugin {
     }
   }
 
+  // Every save goes through here, so the backups see each change of the settings
+  async saveData(settings) {
+    this.backups.followSave(settings);
+    await super.saveData(settings);
+  }
+
   async save() {
     await this.saveData(this.settings);
+    if (this.isUnloaded) return; // turned off while the file was written: nothing may be set up again
+    this.pluginCommands.follow();
     this.apply();
+  }
+
+  /* Put other settings in place of all of them, for a reset, an import or a
+     restore (reason: a key of BACKUP_REASONS). The current ones are backed
+     up first; when that fails, this throws and nothing has changed. The
+     settings object is changed in place, not replaced, so any code that read
+     plugin.settings earlier sees the new values. The per-note flags
+     (NoteFlags) are not settings: the current ones stay. The errors are
+     sentences for the user. */
+  async replaceSettings(settings, reason) {
+    try {
+      await this.backups.add(reason);
+    } catch (error) {
+      console.error(`${this.manifest.name}: could not back up the settings`, error);
+      throw new Error(`nothing was changed, because the current settings could not be backed up (${error.message}).`);
+    }
+    const current = this.settings;
+    const noteState = current[NOTE_STATE_KEY];
+    for (const key of Object.keys(current)) delete current[key];
+    Object.assign(current, freshDefault(settings));
+    if (noteState !== undefined) current[NOTE_STATE_KEY] = noteState;
+    await this.save();
+    // Obsidian's saveData does not report a failed write (1.16.2 app.js: writeJson), so read it back
+    const saved = settingsCopy((await this.loadData()) ?? {});
+    if (!isSameValue(saved, settingsCopy(current))) {
+      throw new Error("the settings were changed, but could not be saved: a restart brings the old ones back.");
+    }
   }
   // ---- end shared: plugin-settings ----
 
   // Bring every tweak in line with the current settings
   apply() {
+    if (this.isUnloaded) return; // the layout can become ready, or a save end, after the plugin was turned off
     this.applyCss();
     if (this.fontSizeButton) this.fontSizeButton.setVisible(this.settings.fontSizeButton);
     if (this.zoomButton) this.zoomButton.setEnabled(this.settings.zoomButton);
@@ -2306,7 +6269,9 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(this.settings.pdfViewportMarker);
     if (this.paragraphNumbers) this.paragraphNumbers.setEnabled(this.settings.paragraphNumbers);
     if (this.fileColors) this.fileColors.setEnabled(this.settings.fileColors);
+    if (this.fullyRenderedNotes) this.fullyRenderedNotes.setEnabled(this.settings.sideFiguresFullRender);
     if (this.codeColors) this.codeColors.setLanguages(this.settings);
+    if (this.noteExclusions) this.noteExclusions.follow();
 
     const signature = this.hyphSignature();
     if (signature !== this.lastHyphSignature) {
@@ -2329,6 +6294,7 @@ module.exports = class InterfaceTweaks extends Plugin {
       settings.otherNotesLanguage,
       settings.paragraphNumbers,
       settings.codeColorsCpp, // the C/C++ names wrapped by CodeColors
+      settings[NO_HYPHEN_KEY] && EXCLUSION_KINDS.map((kind) => settings[exclusionKey(NO_HYPHEN_KEY, kind)]),
     ]);
   }
 
@@ -2360,15 +6326,16 @@ module.exports = class InterfaceTweaks extends Plugin {
   }
 
   /* Both folder settings as [folder, language] pairs, Romanian first. The
-     post-processor asks for every rendered block, so the pairs are split
-     once and kept until one of the two settings changes. */
+     post-processor asks for every rendered block, so the pairs are made
+     once and kept until one of the two settings changes, which makes a new
+     array. */
   hyphFolders() {
     const source = HYPH_FOLDER_LISTS.map(([key]) => this.settings[key]);
-    const unchanged = this.hyphFoldersSource && source.every((text, index) => text === this.hyphFoldersSource[index]);
+    const unchanged = this.hyphFoldersSource && source.every((folders, index) => folders === this.hyphFoldersSource[index]);
     if (!unchanged) {
       this.hyphFoldersSource = source;
       this.hyphFoldersCache = HYPH_FOLDER_LISTS.flatMap(([key, listLanguage]) =>
-        folderList(this.settings[key]).map((folder) => [folder, listLanguage])
+        this.settings[key].map((folder) => [folder, listLanguage])
       );
     }
     return this.hyphFoldersCache;
@@ -2378,23 +6345,27 @@ module.exports = class InterfaceTweaks extends Plugin {
   hyphenateEl(el, path) {
     if (!this.settings.hyphenation || !path) return;
     const file = this.app.vault.getAbstractFileByPath(path);
-    // MOC notes are hyphenated too; CSS hyphens: none turns a note's breaks off
     // Kanban cards are too narrow for hyphens. The post-processor runs before
     // the card sits in the board, so the board is known by its file, not its DOM
     if (file && this.isKanbanBoard(file)) return;
+    if (file && this.noteExclusions.isRenderedWithoutHyphens(file)) return;
 
     const language = this.hyphLanguage(path);
     if (language === "none") return;
     const hyphenator = this.hyphenators[language] ?? this.hyphenators.en; // an unknown saved value falls back to English, the default
-    const longWord = new RegExp(`\\p{L}{${this.settings.hyphMinWord},}`, "gu");
+    const hyphenate = this.textHyphenator(hyphenator);
     for (const textNode of textNodesOf(el)) {
       if (!textNode.parentElement || textNode.parentElement.closest(HYPH_SKIP)) continue;
       const text = textNode.nodeValue;
-      const hyphenated = text.replace(longWord, (word) =>
-        hasInnerCapital(word) ? word : hyphenator.hyphenate(word)
-      );
+      const hyphenated = hyphenate(text);
       if (hyphenated !== text) textNode.nodeValue = hyphenated;
     }
+  }
+
+  // A function that gives a text with soft hyphens in its long words
+  textHyphenator(hyphenator) {
+    const longWord = new RegExp(`\\p{L}{${this.settings.hyphMinWord},}`, "gu");
+    return (text) => text.replace(longWord, (word) => (hasInnerCapital(word) ? word : hyphenator.hyphenate(word)));
   }
 
   // ---- Kanban boards: left alone by the hyphenation ----
@@ -2415,46 +6386,69 @@ module.exports = class InterfaceTweaks extends Plugin {
       const view = this.app.workspace.getActiveViewOfType(MarkdownView);
       return view?.file ? view : null;
     };
-    // id, name, whether it can run now, what it does
+    // id, name, one line for the settings, whether it can run now, what it does
     const commands = [
       [
         "toggle-paragraph-numbers",
         "Toggle paragraph numbers",
+        "Shows or hides the paragraph numbers of the active note.",
         () => this.paragraphNumbers?.enabled && activeNote(),
         () => this.paragraphNumbers.toggleNote(activeNote()),
       ],
       [
         "font-size-increase",
         "Increase font size",
+        "Makes the text one step larger.",
         () => this.settings.fontSizeButton,
-        () => this.fontSizeButton.stepSize(FONT_SIZE_STEP),
+        () => this.fontSizeButton.stepSize(1),
       ],
       [
         "font-size-decrease",
         "Decrease font size",
+        "Makes the text one step smaller.",
         () => this.settings.fontSizeButton,
-        () => this.fontSizeButton.stepSize(-FONT_SIZE_STEP),
+        () => this.fontSizeButton.stepSize(-1),
       ],
       [
         "font-size-reset",
         "Reset font size",
+        "Puts the text back to Obsidian's default size.",
         () => this.settings.fontSizeButton,
         () => this.fontSizeButton.setSize(FONT_SIZE_DEFAULT),
       ],
       // Zoom: the tab the zoom button works on (ZoomButton.view: the last tab that shows a file, not a canvas)
-      ["zoom-in", "Zoom in", () => this.zoomButton?.view, () => this.zoomButton.stepZoom(ZOOM_STEP)],
-      ["zoom-out", "Zoom out", () => this.zoomButton?.view, () => this.zoomButton.stepZoom(-ZOOM_STEP)],
-      ["zoom-reset", "Reset zoom", () => this.zoomButton?.view, () => this.zoomButton.setZoom(ZOOM_DEFAULT)],
+      [
+        "zoom-in",
+        "Zoom in",
+        "Zooms the current tab in, one step.",
+        () => this.zoomButton?.view,
+        () => this.zoomButton.stepZoom(1),
+      ],
+      [
+        "zoom-out",
+        "Zoom out",
+        "Zooms the current tab out, one step.",
+        () => this.zoomButton?.view,
+        () => this.zoomButton.stepZoom(-1),
+      ],
+      [
+        "zoom-reset",
+        "Reset zoom",
+        "Puts the current tab back to 100%.",
+        () => this.zoomButton?.view,
+        () => this.zoomButton.setZoom(ZOOM_DEFAULT),
+      ],
       [
         "zoom-fit",
         "Fit to page",
+        "Fits the picture, PDF or other file to its tab.",
         // A note wraps to the tab already, so it has no Fit (as in the zoom panel)
         () => this.zoomButton?.view && this.zoomButton.view.file?.extension !== NOTE_EXTENSION,
         () => this.zoomButton.fitToPage(),
       ],
     ];
-    for (const [id, name, canRun, run] of commands) {
-      this.addCommand({
+    for (const [id, name, desc, canRun, run] of commands) {
+      this.pluginCommands.add(desc, {
         id,
         name,
         checkCallback: (checking) => {
@@ -2468,6 +6462,7 @@ module.exports = class InterfaceTweaks extends Plugin {
 
   // Stop: undo every tweak
   onunload() {
+    this.isUnloaded = true;
     // The status bar item goes away with the plugin; the open panel does not
     if (this.fontSizeButton) this.fontSizeButton.collapse();
     // Takes back the CSS zoom of images and other views; a PDF keeps its scale
@@ -2478,8 +6473,11 @@ module.exports = class InterfaceTweaks extends Plugin {
     if (this.keepEditingToolbar) this.keepEditingToolbar.setEnabled(false);
     if (this.collapseProperties) this.collapseProperties.setEnabled(false);
     if (this.fileColors) this.fileColors.setEnabled(false);
+    // Gives every note its own render margin back
+    if (this.fullyRenderedNotes) this.fullyRenderedNotes.setEnabled(false);
     // Removes every marker and the PDF listeners, which Obsidian does not know about
     if (this.pdfViewportMarkers) this.pdfViewportMarkers.setEnabled(false);
+    if (this.noteExclusions) this.noteExclusions.release();
     // Removes every header button and the class that shows the numbers
     if (this.paragraphNumbers) this.paragraphNumbers.setEnabled(false);
     for (const styleEl of this.styleEls.values()) styleEl.remove();
@@ -2504,15 +6502,12 @@ module.exports = class InterfaceTweaks extends Plugin {
    the methods the Appearance slider itself calls (Obsidian 1.15.0 app.js).
    They are internal, not public API. Obsidian keeps the value per device
    (localStorage "base-font-size"), clamps it to 10..30 px and defaults to
-   16 px. setBaseFontSize ends in updateFontSize(), which fires the workspace
+   16 px. The panel, its arrows and the commands stay between the
+   fontSizeMin and fontSizeMax settings, fontSizeStep apart. setBaseFontSize ends in updateFontSize(), which fires the workspace
    event "css-change"; listening to it keeps the label right when the size is
    changed in Appearance or with Ctrl + mouse wheel. */
 
-// Same limits and default as Obsidian's Appearance slider (1.15.0 app.js)
-const FONT_SIZE_MIN = 10; // px
-const FONT_SIZE_MAX = 30; // px
-const FONT_SIZE_STEP = 1; // px
-const FONT_SIZE_DEFAULT = 16; // px
+const FONT_SIZE_DEFAULT = 16; // px, as in Obsidian's Appearance settings (1.15.0 app.js)
 const PANEL_GAP = 6; // px between the panel and the top of the status bar
 const FONT_SIZE_ICON = "a-large-small";
 // Lucide icons of the up/down arrows in the font size and zoom panels
@@ -2527,10 +6522,58 @@ function createStepButton(parentEl, icon, label, onClick) {
   stepEl.addEventListener("click", onClick);
 }
 
+/* The size one step up (direction 1) or down (-1), inside the limits of the
+   settings. A size already past a limit (set in Appearance, or before the
+   limit was changed) never moves against the direction asked for. */
+function steppedFontSize(size, direction, { fontSizeMin, fontSizeMax, fontSizeStep }) {
+  const next = Math.min(fontSizeMax, Math.max(fontSizeMin, size + direction * fontSizeStep));
+  return (next - size) * direction > 0 ? next : size;
+}
+
+/* The font size panel in parentEl: the up and down arrows in a column on the
+   left; on the right a title with a reset button, and the slider under them.
+   step(direction) and set(size) do what its controls ask for; the status bar
+   button and the example on the settings page each give their own. */
+function createFontSizePanel(parentEl, { step, set }) {
+  const panelEl = parentEl.createDiv({ cls: "interface-tweaks-font-panel" });
+  const bodyEl = panelEl.createDiv({ cls: "interface-tweaks-font-body" });
+
+  const stepsEl = bodyEl.createDiv({ cls: "interface-tweaks-font-steps" });
+  createStepButton(stepsEl, STEP_UP_ICON, "Larger font", () => step(1));
+  createStepButton(stepsEl, STEP_DOWN_ICON, "Smaller font", () => step(-1));
+
+  const mainEl = bodyEl.createDiv({ cls: "interface-tweaks-font-main" });
+  const row = mainEl.createDiv({ cls: "interface-tweaks-font-row" });
+  const titleEl = row.createSpan();
+  const resetEl = row.createEl("button", { text: `Reset (${FONT_SIZE_DEFAULT})` });
+  resetEl.addEventListener("click", () => set(FONT_SIZE_DEFAULT));
+
+  // The class "slider" gives the input Obsidian's own slider look
+  const sliderEl = mainEl.createEl("input", { cls: "slider" });
+  sliderEl.type = "range";
+  // "input" fires on every step of the drag, so the text resizes live
+  sliderEl.addEventListener("input", () => set(Number(sliderEl.value)));
+  return { panelEl, titleEl, sliderEl };
+}
+
+// The slider of a font size panel with the limits and the step of the settings; show the size again after it
+function limitFontSizeSlider(sliderEl, { fontSizeMin, fontSizeMax, fontSizeStep }) {
+  sliderEl.min = String(fontSizeMin);
+  sliderEl.max = String(fontSizeMax);
+  sliderEl.step = String(fontSizeStep);
+}
+
+function showFontSize({ titleEl, sliderEl }, size) {
+  titleEl.setText(`Font size: ${size} px`);
+  sliderEl.value = String(size);
+}
+
 class FontSizeButton {
   constructor(plugin) {
+    this.plugin = plugin;
     this.app = plugin.app;
     this.panelEl = null; // the open panel; null while collapsed
+    this.panel = null; // the parts of the panel opened last (createFontSizePanel)
 
     // Obsidian removes a status bar item by itself when the plugin unloads
     this.buttonEl = plugin.addStatusBarItem();
@@ -2550,10 +6593,22 @@ class FontSizeButton {
     });
   }
 
-  // Show or hide the button (the settings toggle); hiding also collapses the panel
+  /* Show or hide the button (the settings toggle); hiding also collapses the
+     panel. An open one takes the current limits: Settings has a window of its
+     own, so the panel can be open while they change. */
   setVisible(visible) {
     this.buttonEl.style.display = visible ? "" : "none";
-    if (!visible) this.collapse();
+    if (!visible) {
+      this.collapse();
+    } else if (this.panelEl) {
+      this.updateLimits();
+    }
+  }
+
+  // The open panel's slider with the limits and the step of the settings
+  updateLimits() {
+    limitFontSizeSlider(this.panel.sliderEl, this.plugin.settings);
+    this.updateLabel(); // puts the size back: the browser moves a value outside the limits
   }
 
   // Obsidian's font size, in px
@@ -2566,18 +6621,17 @@ class FontSizeButton {
     const size = this.currentSize();
     this.sizeEl.setText(String(size));
     if (!this.panelEl) return;
-    this.titleEl.setText(`Font size: ${size} px`);
-    this.sliderEl.value = String(size);
+    showFontSize(this.panel, size);
   }
 
   setSize(size) {
     this.app.setBaseFontSize(size); // also fires css-change, which calls updateLabel()
   }
 
-  // One arrow click: the size plus delta, kept inside the slider's limits
-  stepSize(delta) {
+  // One arrow click or command: a step up (direction 1) or down (-1)
+  stepSize(direction) {
     const size = this.currentSize();
-    const next = Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, size + delta));
+    const next = steppedFontSize(size, direction, this.plugin.settings);
     if (next !== size) this.setSize(next);
   }
 
@@ -2590,34 +6644,13 @@ class FontSizeButton {
     }
   }
 
-  /* Build the panel: the up and down arrows in a column on the left; on the
-     right a title with a reset button, and the slider under them */
   expand() {
-    this.panelEl = document.body.createDiv({ cls: "interface-tweaks-font-panel" });
-    const bodyEl = this.panelEl.createDiv({ cls: "interface-tweaks-font-body" });
-
-    const stepsEl = bodyEl.createDiv({ cls: "interface-tweaks-font-steps" });
-    createStepButton(stepsEl, STEP_UP_ICON, "Larger font", () => this.stepSize(FONT_SIZE_STEP));
-    createStepButton(stepsEl, STEP_DOWN_ICON, "Smaller font", () =>
-      this.stepSize(-FONT_SIZE_STEP)
-    );
-
-    const mainEl = bodyEl.createDiv({ cls: "interface-tweaks-font-main" });
-    const row = mainEl.createDiv({ cls: "interface-tweaks-font-row" });
-    this.titleEl = row.createSpan();
-    const resetEl = row.createEl("button", { text: `Reset (${FONT_SIZE_DEFAULT})` });
-    resetEl.addEventListener("click", () => this.setSize(FONT_SIZE_DEFAULT));
-
-    // The class "slider" gives the input Obsidian's own slider look
-    this.sliderEl = mainEl.createEl("input", { cls: "slider" });
-    this.sliderEl.type = "range";
-    this.sliderEl.min = String(FONT_SIZE_MIN);
-    this.sliderEl.max = String(FONT_SIZE_MAX);
-    this.sliderEl.step = String(FONT_SIZE_STEP);
-    // "input" fires on every step of the drag, so the text resizes live
-    this.sliderEl.addEventListener("input", () => this.setSize(Number(this.sliderEl.value)));
-
-    this.updateLabel();
+    this.panel = createFontSizePanel(document.body, {
+      step: (direction) => this.stepSize(direction),
+      set: (size) => this.setSize(size),
+    });
+    this.panelEl = this.panel.panelEl;
+    this.updateLimits();
     this.placePanel();
   }
 
@@ -2653,7 +6686,7 @@ class FontSizeButton {
    scales text, figures and margins together, beside the font size button,
    which changes only the text. It shows the zoom-in icon and the tab's zoom
    in percent. A click opens a panel with up/down arrows on the left, one
-   ZOOM_STEP each (2026-12-01), with a Fit button under them for
+   zoomStep (a setting) each (2026-12-01), with a Fit button under them for
    every file that is not a note (FIT_* below), and on the right a slider to
    drag and preset buttons (ZOOM_PRESETS, 100% among them, which also takes back a CSS
    zoom); it closes like
@@ -2688,7 +6721,7 @@ class FontSizeButton {
 
 const ZOOM_MIN = 25; // %
 const ZOOM_MAX = 400; // %
-const ZOOM_STEP = 5; // %
+const ZOOM_SLIDER_STEP = 5; // %, of the panel's slider; the arrows, the commands and the wheel have the zoomStep setting
 const ZOOM_DEFAULT = 100; // %
 const ZOOM_PRESETS = [100, 150, 200]; // % (2026-11-13): one button each, under the slider
 const ZOOM_ICON = "zoom-in"; // Lucide icon shipped with Obsidian 1.15.1
@@ -2713,14 +6746,64 @@ const FIT_PAGE_SELECTOR = ".docx-wrapper > section";
 const PDF_RETRY_MS = 250; // wait between two looks for a PDF viewer still loading
 const PDF_RETRY_COUNT = 20; // about 5 s in all
 
+/* The zoom panel in parentEl: the up and down arrows in a column on the left;
+   on the right the title, the slider, then one button per preset zoom. The
+   arrow classes get their look from CSS_ZOOM_PANEL, copied from the font size
+   panel's. step(direction), set(zoom) and fit() do what its controls ask
+   for; fit null leaves the Fit button out. */
+function createZoomPanel(parentEl, { step, set, fit }) {
+  const panelEl = parentEl.createDiv({ cls: "interface-tweaks-zoom-panel" });
+  const bodyEl = panelEl.createDiv({ cls: "interface-tweaks-zoom-body" });
+
+  const stepsEl = bodyEl.createDiv({ cls: "interface-tweaks-zoom-steps" });
+  createStepButton(stepsEl, STEP_UP_ICON, "Zoom in", () => step(1));
+  createStepButton(stepsEl, STEP_DOWN_ICON, "Zoom out", () => step(-1));
+  // Fit, under the arrows (2026-12-01)
+  if (fit !== null) {
+    const fitEl = stepsEl.createEl("button", { text: "Fit" });
+    fitEl.setAttribute("aria-label", "Fit to page");
+    fitEl.addEventListener("click", () => fit());
+  }
+
+  const mainEl = bodyEl.createDiv({ cls: "interface-tweaks-zoom-main" });
+  const titleEl = mainEl.createDiv();
+
+  // The class "slider" gives the input Obsidian's own slider look
+  const sliderEl = mainEl.createEl("input", { cls: "slider" });
+  sliderEl.type = "range";
+  sliderEl.min = String(ZOOM_MIN);
+  sliderEl.max = String(ZOOM_MAX);
+  sliderEl.step = String(ZOOM_SLIDER_STEP);
+  // "input" fires on every step of the drag, so the zoom follows the mouse
+  sliderEl.addEventListener("input", () => set(Number(sliderEl.value)));
+
+  // One click jumps to a preset; 100% also takes back a CSS zoom
+  const presetsEl = mainEl.createDiv({ cls: "interface-tweaks-zoom-row" });
+  for (const zoom of ZOOM_PRESETS) {
+    const presetEl = presetsEl.createEl("button", { text: `${zoom}%` });
+    presetEl.addEventListener("click", () => set(zoom));
+  }
+  return { panelEl, titleEl, sliderEl };
+}
+
+function showZoom({ titleEl, sliderEl }, zoom) {
+  titleEl.setText(`Zoom: ${zoom}%`);
+  sliderEl.value = String(zoom);
+}
+
+// The zoom one zoomStep in (direction 1) or out (-1), inside the slider's limits
+const steppedZoom = (zoom, direction, { zoomStep }) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom + direction * zoomStep));
+
 class ZoomButton {
   constructor(plugin) {
+    this.plugin = plugin;
     this.app = plugin.app;
     this.enabled = false; // the settings toggle, set by setEnabled()
     // Path of the file in this.view: a new file in the same tab keeps the view
     this.path = null;
     this.view = null; // the tab the button works on; null while hidden
     this.panelEl = null; // the open panel; null while collapsed
+    this.panel = null; // the parts of the panel opened last (createZoomPanel)
     this.cssZoom = new Map(); // view -> zoom in %, only for tabs zoomed with CSS
     this.pdfBus = null; // eventBus of the PDF whose scale changes we listen to
     this.pdfRetries = 0; // looks so far for the viewer of a PDF still loading
@@ -2861,8 +6944,7 @@ class ZoomButton {
     const zoom = this.currentZoom();
     this.valueEl.setText(`${zoom}%`);
     if (!this.panelEl) return;
-    this.titleEl.setText(`Zoom: ${zoom}%`);
-    this.sliderEl.value = String(zoom);
+    showZoom(this.panel, zoom);
   }
 
   /* A zoom chosen in the panel, for the current tab only. In an image tab the
@@ -2977,13 +7059,14 @@ class ZoomButton {
     return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
   }
 
-  /* Ctrl + wheel over a file that is not a note (2026-12-01): one
-     ZOOM_STEP per wheel notch, like the arrows. A touchpad pinch sends many
-     small Ctrl + wheel events, so movement adds up until WHEEL_STEP_DELTA;
-     meant to be one mouse notch. In a note Ctrl + wheel stays
-     Obsidian's font size. */
+  /* Ctrl + wheel over a file that is not a note (2026-12-01), while
+     the ctrlWheelZoom setting is on; off, the event goes on to Obsidian
+     untouched. One zoomStep per wheel notch, like the arrows. A touchpad
+     pinch sends many small Ctrl + wheel events, so movement adds up until
+     WHEEL_STEP_DELTA; meant to be one mouse notch. In a note Ctrl + wheel
+     stays Obsidian's font size. */
   onCtrlWheel(event) {
-    if (!event.ctrlKey || !this.view) return;
+    if (!event.ctrlKey || !this.view || !this.plugin.settings.ctrlWheelZoom) return;
     if (this.view.file?.extension === NOTE_EXTENSION) return;
     if (!this.view.contentEl.contains(event.target)) return;
     event.preventDefault(); // no page scroll, no Electron zoom
@@ -2994,13 +7077,13 @@ class ZoomButton {
     // Wheel up (negative deltaY) zooms in
     const direction = this.wheelDelta < 0 ? 1 : -1;
     this.wheelDelta = 0;
-    this.stepZoom(direction * ZOOM_STEP, { x: event.clientX, y: event.clientY });
+    this.stepZoom(direction, { x: event.clientX, y: event.clientY });
   }
 
-  // One arrow click or wheel notch (`point` = the pointer): the zoom plus delta, inside the slider's limits
-  stepZoom(delta, point = null) {
+  // One arrow click, command or wheel notch (`point` = the pointer): a zoomStep in (direction 1) or out (-1), inside the slider's limits
+  stepZoom(direction, point = null) {
     const zoom = this.currentZoom();
-    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom + delta));
+    const next = steppedZoom(zoom, direction, this.plugin.settings);
     if (next !== zoom) this.setZoom(next, point);
   }
 
@@ -3054,43 +7137,15 @@ class ZoomButton {
     }
   }
 
-  /* Build the panel: the up and down arrows in a column on the left; on the
-     right the title, the slider, then one button per preset zoom. The
-     arrow classes get their look from CSS_ZOOM_PANEL, copied from the font
-     size panel's. */
   expand() {
-    this.panelEl = document.body.createDiv({ cls: "interface-tweaks-zoom-panel" });
-    const bodyEl = this.panelEl.createDiv({ cls: "interface-tweaks-zoom-body" });
-
-    const stepsEl = bodyEl.createDiv({ cls: "interface-tweaks-zoom-steps" });
-    createStepButton(stepsEl, STEP_UP_ICON, "Zoom in", () => this.stepZoom(ZOOM_STEP));
-    createStepButton(stepsEl, STEP_DOWN_ICON, "Zoom out", () => this.stepZoom(-ZOOM_STEP));
-    // Fit, under the arrows (2026-12-01); a note wraps to the tab already, so it has none
-    if (this.view.file?.extension !== NOTE_EXTENSION) {
-      const fitEl = stepsEl.createEl("button", { text: "Fit" });
-      fitEl.setAttribute("aria-label", "Fit to page");
-      fitEl.addEventListener("click", () => this.fitToPage());
-    }
-
-    const mainEl = bodyEl.createDiv({ cls: "interface-tweaks-zoom-main" });
-    this.titleEl = mainEl.createDiv();
-
-    // The class "slider" gives the input Obsidian's own slider look
-    this.sliderEl = mainEl.createEl("input", { cls: "slider" });
-    this.sliderEl.type = "range";
-    this.sliderEl.min = String(ZOOM_MIN);
-    this.sliderEl.max = String(ZOOM_MAX);
-    this.sliderEl.step = String(ZOOM_STEP);
-    // "input" fires on every step of the drag, so the zoom follows the mouse
-    this.sliderEl.addEventListener("input", () => this.setZoom(Number(this.sliderEl.value)));
-
-    // One click jumps to a preset; 100% also takes back a CSS zoom
-    const presetsEl = mainEl.createDiv({ cls: "interface-tweaks-zoom-row" });
-    for (const zoom of ZOOM_PRESETS) {
-      const presetEl = presetsEl.createEl("button", { text: `${zoom}%` });
-      presetEl.addEventListener("click", () => this.setZoom(zoom));
-    }
-
+    // A note wraps to the tab already, so it has no Fit
+    const hasFit = this.view.file?.extension !== NOTE_EXTENSION;
+    this.panel = createZoomPanel(document.body, {
+      step: (direction) => this.stepZoom(direction),
+      set: (zoom) => this.setZoom(zoom),
+      fit: hasFit ? () => this.fitToPage() : null,
+    });
+    this.panelEl = this.panel.panelEl;
     this.updateLabel();
     this.placePanel();
   }
@@ -3141,8 +7196,6 @@ class ZoomButton {
 
 const GIT_COMMAND_PREFIX = `${GIT_PLUGIN.id}:`;
 const WORD_COUNT_ITEM = ".status-bar-item.plugin-word-count"; // core plugin item: "plugin-" + its id (1.15.1 app.js)
-// Hover time before the tooltip shows (2026-12-01); setTooltip stores it in data-tooltip-delay
-const WORD_COUNT_TOOLTIP_DELAY_MS = 1000;
 // What setTooltip writes on an element: text, side, delay (Obsidian tooltips, 1.15.1 app.js)
 const TOOLTIP_ATTRIBUTES = ["aria-label", "data-tooltip-position", "data-tooltip-delay"];
 // Obsidian's image file types (1.15.1 app.js): an embed of one of these is a figure
@@ -3386,7 +7439,7 @@ class WordCountDetails {
     if (!itemEl) return;
     setTooltip(itemEl, this.tooltipText(itemEl), {
       placement: "top",
-      delay: WORD_COUNT_TOOLTIP_DELAY_MS,
+      delay: this.plugin.settings.wordCountDelay, // hover time before it shows; kept in data-tooltip-delay
       classes: [STYLED_TOOLTIP_CLASS], // its lines laid out by StyledTooltips
     });
   }
@@ -3461,6 +7514,21 @@ const GIT_ACTIONS = [
   { command: "open-history-view", label: "History", icon: "history" },
 ];
 
+// The panel in parentEl: the branch name as title, then one button per action; run(command) is called on a click
+function createGitPanel(parentEl, branchName, run) {
+  const panelEl = parentEl.createDiv({ cls: "interface-tweaks-git-panel" });
+  panelEl.createDiv({ text: `Branch: ${branchName}` });
+
+  const actionsEl = panelEl.createDiv({ cls: "interface-tweaks-git-actions" });
+  for (const action of GIT_ACTIONS) {
+    const actionEl = actionsEl.createEl("button");
+    setIcon(actionEl.createSpan(), action.icon);
+    actionEl.createSpan({ text: action.label });
+    actionEl.addEventListener("click", () => run(action.command));
+  }
+  return panelEl;
+}
+
 class GitMenu {
   constructor(plugin) {
     this.app = plugin.app;
@@ -3500,19 +7568,9 @@ class GitMenu {
     }
   }
 
-  // Build the panel: the branch name as title, then one button per action
   expand(branchEl) {
     this.anchorEl = branchEl;
-    this.panelEl = document.body.createDiv({ cls: "interface-tweaks-git-panel" });
-    this.panelEl.createDiv({ text: `Branch: ${branchEl.textContent}` });
-
-    const actionsEl = this.panelEl.createDiv({ cls: "interface-tweaks-git-actions" });
-    for (const action of GIT_ACTIONS) {
-      const actionEl = actionsEl.createEl("button");
-      setIcon(actionEl.createSpan(), action.icon);
-      actionEl.createSpan({ text: action.label });
-      actionEl.addEventListener("click", () => this.run(action.command));
-    }
+    this.panelEl = createGitPanel(document.body, branchEl.textContent, (command) => this.run(command));
     this.placePanel();
   }
 
@@ -3544,6 +7602,92 @@ class GitMenu {
     if (this.panelEl.contains(event.target)) return;
     if (this.anchorEl.contains(event.target)) return;
     this.collapse();
+  }
+}
+
+/* Notes with side figures kept fully rendered (here since
+   2026-12-30). Reading view renders only the blocks within
+   renderExtraMinPx (500 px, or one screen) of the viewport and detaches the
+   rest (Obsidian 1.15.0 app.js: updateVirtualDisplay, measureSection). A
+   floated side figure makes the next blocks wrap beside it; when the figure's
+   block is detached, those blocks widen, get shorter, and the page jumps. For
+   notes that contain ![[fig|left]] or ![[fig|right]] this tweak raises
+   renderExtraMinPx so the whole note stays rendered. Other notes keep the
+   default. renderExtraMinPx is an internal field, not public API: if an update
+   renames it, the tweak does nothing (the jumps come back, nothing breaks). */
+const KEEP_ALL = 1e7; // px: larger than any note, so nothing is detached
+const SIDE_FIGURE = /\|(left|right)\]\]/; // the end of ![[fig|left]] or ![[fig|right]] in a note's text
+
+/* The side figures tweak needs two internal fields of the Reading view
+   renderer. If an Obsidian update renames them, the renderer is left alone. */
+function isPatchable(renderer) {
+  return typeof renderer.renderExtraMinPx === "number" && typeof renderer.set === "function";
+}
+
+class FullyRenderedNotes {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.layoutRef = null; // the workspace "layout-change" listener while on
+    this.patchedRenderers = new Set(); // renderers changed by patchRenderer()
+  }
+
+  setEnabled(enabled) {
+    const { workspace } = this.plugin.app;
+    if (enabled && !this.layoutRef) {
+      this.patchAll();
+      this.layoutRef = workspace.on("layout-change", () => this.patchAll());
+    } else if (!enabled && this.layoutRef) {
+      workspace.offref(this.layoutRef);
+      this.layoutRef = null;
+      this.unpatchAll();
+    }
+  }
+
+  // Patch the renderer of every open note that is not patched yet
+  patchAll() {
+    this.plugin.app.workspace.iterateAllLeaves((leaf) => {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView)) return;
+      const renderer = view.previewMode && view.previewMode.renderer;
+      if (!renderer || this.patchedRenderers.has(renderer) || !isPatchable(renderer)) return;
+      this.patchRenderer(renderer);
+    });
+  }
+
+  /* Make one renderer keep a note with side figures rendered in full: its
+     render margin becomes KEEP_ALL for such a note and the default for any
+     other, decided again every time a note is loaded into it. */
+  patchRenderer(renderer) {
+    const defaultPx = renderer.renderExtraMinPx;
+    const originalSet = renderer.set;
+    const adjustMargin = (text) => {
+      renderer.renderExtraMinPx = SIDE_FIGURE.test(text || "") ? KEEP_ALL : defaultPx;
+    };
+
+    // set(text) is called with the note text every time the view loads a file
+    renderer.set = function (text) {
+      adjustMargin(text);
+      return originalSet.call(this, text);
+    };
+    // The undo, stored on the renderer for unpatchAll()
+    renderer.tweaksRestore = () => {
+      renderer.set = originalSet;
+      renderer.renderExtraMinPx = defaultPx;
+      delete renderer.tweaksRestore;
+      if (typeof renderer.queueRender === "function") renderer.queueRender();
+    };
+    this.patchedRenderers.add(renderer);
+
+    // The note already open in this view
+    adjustMargin(renderer.text);
+    if (typeof renderer.queueRender === "function") renderer.queueRender();
+  }
+
+  unpatchAll() {
+    for (const renderer of this.patchedRenderers) {
+      if (renderer.tweaksRestore) renderer.tweaksRestore();
+    }
+    this.patchedRenderers.clear();
   }
 }
 
@@ -3594,6 +7738,19 @@ const VIEWPORT_MARKER_EVENTS = ["updateviewarea", "pagesloaded", "thumbnailrende
 
 // A length as a percentage of a whole, for a CSS value
 const percentOf = (part, whole) => `${(part / whole) * 100}%`;
+
+/* Style a marker as a frame or a bar and put it over an area of its page.
+   area: { minX, minY, maxX, maxY } in px of a page pageWidth by pageHeight. */
+function placeViewportMarker(markerEl, markerStyle, area, pageWidth, pageHeight) {
+  const styleClass = VIEWPORT_MARKER_STYLE_CLASS[markerStyle] ?? VIEWPORT_MARKER_STYLE_CLASS.frame;
+  markerEl.className = `${VIEWPORT_MARKER_CLASS} ${styleClass}`;
+  markerEl.style.top = percentOf(area.minY, pageHeight);
+  markerEl.style.height = percentOf(area.maxY - area.minY, pageHeight);
+  // The bar takes its left edge and width from CSS; only the frame follows the width
+  const isFrame = styleClass === VIEWPORT_MARKER_STYLE_CLASS.frame;
+  markerEl.style.left = isFrame ? percentOf(area.minX, pageWidth) : "";
+  markerEl.style.width = isFrame ? percentOf(area.maxX - area.minX, pageWidth) : "";
+}
 
 class PdfViewportMarkers {
   constructor(plugin) {
@@ -3701,7 +7858,6 @@ class PdfViewportMarkers {
     // Internal PDF.js method (see above); missing or changed after an update: no markers
     const visiblePages =
       (typeof pdfViewer._getVisiblePages === "function" ? pdfViewer._getVisiblePages()?.views : null) ?? [];
-    const styleClass = VIEWPORT_MARKER_STYLE_CLASS[this.plugin.settings.pdfViewportMarkerStyle] ?? VIEWPORT_MARKER_STYLE_CLASS.frame;
 
     const placedEls = new Set();
     for (const page of visiblePages) {
@@ -3714,14 +7870,8 @@ class PdfViewportMarkers {
 
       const markerEl =
         thumbnailEl.querySelector(`:scope > .${VIEWPORT_MARKER_CLASS}`) ?? thumbnailEl.createDiv({ cls: VIEWPORT_MARKER_CLASS });
-      markerEl.className = `${VIEWPORT_MARKER_CLASS} ${styleClass}`;
       const area = page.visibleArea ?? { minX: 0, minY: 0, maxX: pageWidth, maxY: pageHeight };
-      markerEl.style.top = percentOf(area.minY, pageHeight);
-      markerEl.style.height = percentOf(area.maxY - area.minY, pageHeight);
-      // The bar takes its left edge and width from CSS; only the frame follows the width
-      const isFrame = styleClass === VIEWPORT_MARKER_STYLE_CLASS.frame;
-      markerEl.style.left = isFrame ? percentOf(area.minX, pageWidth) : "";
-      markerEl.style.width = isFrame ? percentOf(area.maxX - area.minX, pageWidth) : "";
+      placeViewportMarker(markerEl, this.plugin.settings.pdfViewportMarkerStyle, area, pageWidth, pageHeight);
       placedEls.add(markerEl);
     }
 
@@ -4164,12 +8314,15 @@ class CodeColors {
     const fences = wrapped.fences.filter((fence) => this.languageOfFence.has(fence));
     if (fences.length === 0) return;
     const selector = fences.map((fence) => `code.language-${CSS.escape(fence)}`).join(", ");
-    for (const code of el.querySelectorAll(selector)) {
-      if (code.classList.contains(CODE_HIGHLIGHTED_CLASS)) {
-        this.wrapCode(code);
-      } else {
-        this.whenHighlighted(code, () => this.wrapCode(code));
-      }
+    for (const code of el.querySelectorAll(selector)) this.wrapHighlighted(code);
+  }
+
+  // Wrap the names of one block now, or once Obsidian has highlighted it
+  wrapHighlighted(code) {
+    if (code.classList.contains(CODE_HIGHLIGHTED_CLASS)) {
+      this.wrapCode(code);
+    } else {
+      this.whenHighlighted(code, () => this.wrapCode(code));
     }
   }
 
