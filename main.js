@@ -3186,8 +3186,11 @@ const CSS_CALLOUT_NO_SCROLL = () => `
      with functions; they get the type teal. The #include line is
      "token macro property" and would take the variable color; it gets the
      keyword purple. Prism gives plain C/C++ identifiers no token, so
-     CodeColors wraps them: CODE_VAR_CLASS salmon, CODE_NAMESPACE_CLASS
-     (a name before ::) teal.
+     CodeColors wraps them: CODE_VAR_CLASS salmon, CODE_PARAMETER_CLASS
+     light gray, CODE_ENUM_MEMBER_CLASS yellow, CODE_NAMESPACE_CLASS (a
+     name before ::) teal, CODE_MACRO_CLASS purple. The names Prism itself
+     calls constants are macros in C/C++ (NULL, EOF, __FILE__), so they are
+     purple there and yellow in the other languages.
    - Editor (CodeMirror): #include is cm-meta, which Obsidian colors like a
      comment; int/void are cm-type (purple, like the keywords);
      namespace and struct names are cm-def (teal); nullptr and true are
@@ -3261,6 +3264,9 @@ const CODE_LANGUAGES = [
 ];
 const CODE_LINE_CLASS_PREFIX = "interface-tweaks-code-"; // + a language id, on each code line in the editor
 const CODE_VAR_CLASS = "interface-tweaks-code-var"; // Reading view: a plain C/C++ name
+const CODE_PARAMETER_CLASS = "interface-tweaks-code-parameter"; // Reading view: a C/C++ function's parameter
+const CODE_MACRO_CLASS = "interface-tweaks-code-macro"; // Reading view: a C/C++ macro, also where it is called
+const CODE_ENUM_MEMBER_CLASS = "interface-tweaks-code-enum-member"; // Reading view: a C/C++ enum's member
 const CODE_NAMESPACE_CLASS = "interface-tweaks-code-namespace"; // Reading view: a plain name before ::
 const CODE_CALL_CLASS = "interface-tweaks-code-call"; // editor: a name followed by (, any language
 const CODE_WRAPPED_LANGUAGE = "cpp"; // Reading view: the language id whose plain names get wrapped
@@ -3275,6 +3281,7 @@ const CSS_CODE_COLORS = (language, settings) => {
   const editor = [`.markdown-source-view.mod-cm6 .HyperMD-codeblock.${CODE_LINE_CLASS_PREFIX}${language.id}`];
   const inReading = (inner) => reading.map((block) => `${block} ${inner}`);
   const inEditor = (inner) => editor.map((line) => `${line} ${inner}`);
+  const isCpp = language.id === CODE_WRAPPED_LANGUAGE; // where Prism's constants are macros
   const rule = (selectors, declarations) => `${selectors.join(",\n")} {\n  ${declarations.join("\n  ")}\n}\n`;
   return [
     rule(
@@ -3300,9 +3307,25 @@ const CSS_CODE_COLORS = (language, settings) => {
       ],
       [`color: ${colors.type};`]
     ),
-    rule([...inReading(".token.macro"), ...inEditor(".cm-meta"), ...inEditor(".cm-type")], [`color: ${colors.keyword};`]),
-    rule(inReading(".token.parameter"), [`color: ${colors.parameter};`]),
-    rule([...inReading(".token.constant"), ...inEditor(".cm-atom")], [`color: ${colors.value};`]),
+    rule(
+      [
+        ...inReading(".token.macro"),
+        ...inReading(`.${CODE_MACRO_CLASS}`),
+        ...(isCpp ? inReading(".token.constant") : []),
+        ...inEditor(".cm-meta"),
+        ...inEditor(".cm-type"),
+      ],
+      [`color: ${colors.keyword};`]
+    ),
+    rule([...inReading(".token.parameter"), ...inReading(`.${CODE_PARAMETER_CLASS}`)], [`color: ${colors.parameter};`]),
+    rule(
+      [
+        ...(isCpp ? [] : inReading(".token.constant")),
+        ...inReading(`.${CODE_ENUM_MEMBER_CLASS}`),
+        ...inEditor(".cm-atom"),
+      ],
+      [`color: ${colors.value};`]
+    ),
     // In the editor only CMake names carry CODE_VAR_CLASS; a token span inside the mark reads the variables
     rule(
       [...inReading(`.${CODE_VAR_CLASS}`), ...inEditor(`.${CODE_VAR_CLASS}`)],
@@ -8138,7 +8161,10 @@ class ParagraphNumbers {
 
    Reading view: Prism leaves C/C++ names that are not keywords, functions
    or class names as plain text, so a post-processor wraps each one in a
-   span: CODE_NAMESPACE_CLASS before "::", CODE_VAR_CLASS otherwise.
+   span with the class CodeCppNames finds for it: a parameter, a macro, an
+   enum member, a name before "::", or a variable. Prism calls every name
+   before a "(" a function; a macro, parameter or initialised member written
+   like one gets its class on Prism's own span.
    Obsidian highlights code in its own post-processor, after a promise
    (1.15.1 app.js: Prism.highlightElement, then the class is-loaded), so
    this one runs first and waits for is-loaded. A block Obsidian recycles
@@ -8148,8 +8174,12 @@ class ParagraphNumbers {
 const CODE_REFRESH = StateEffect.define(); // sent to every editor when the set of languages changes
 const CODE_FENCE_LANGUAGE = /^\s*(?:```|~~~)\s*([^\s`{]+)/; // the language word of a fence line
 const CODE_HIGHLIGHTED_CLASS = "is-loaded"; // Obsidian sets it on <code> after Prism ran
+const CODE_FUNCTION_TOKEN_CLASS = "function"; // Prism's class on a name before a "("
 const CODE_WRAPPED_ATTR = "data-interface-tweaks-wrapped"; // on a <code> whose names are wrapped
 const CODE_NAME = /[A-Za-z_][A-Za-z0-9_]*/g; // a C/C++ identifier
+// A macro, unless the block declares it; a lone letter is none: T is a template parameter
+const CODE_CONSTANT_NAME = /^_*[A-Z][A-Z0-9_]+$/;
+const CODE_CAPITAL_TYPES = new Set(["FILE", "DIR"]); // C types written in capitals, never macros
 const CODE_SCOPE = "::";
 const CODE_CALL_MARK = Decoration.mark({ class: CODE_CALL_CLASS });
 // Token names of a name that is a function when "(" follows: a use, a definition (def), a member
@@ -8159,10 +8189,648 @@ const CODE_CMAKE_FENCE = "cmake"; // the only fence whose bare names get CODE_VA
 const CODE_CMAKE_NAME_TOKENS = ["variable", "property"]; // Prism cmake tokens drawn in the variable color
 const CODE_TEXT_TOKEN = /comment|string/; // token names whose words are text, never names
 
+/* The names of one C/C++ block and the class of each: what CodeColors needs
+   to color parameters, macros and enum members apart from the variables, as
+   the editors that know the language do (2026-12-30). A text scan of
+   the block alone, not a compiler: a name whose kind the block does not
+   show, and code the scan cannot follow, count as variables.
+
+   One pass cuts the text into tokens, without comments; preprocessor lines
+   are set aside, only their names are kept. A second pass goes
+   through the statements, with the brackets around them as contexts, and
+   collects the enum members, the names declared, and each function: its
+   parameters and the tokens they are known in, from the "(" of the header
+   to the end of the body. roles() then gives every name its class.
+
+   Read as functions: definitions, constructors with an initialiser list,
+   member functions, operators, lambdas, and prototypes. A call reads like a
+   prototype when an argument is a product (f(a * b);), so a prototype needs
+   a type before its name or a parameter that can be nothing else (int a).
+   Not read as functions, so their parameters count as variables: old-style
+   C definitions (int f(a) int a; {}), explicit specialisations (f<int>(...)),
+   lambdas with template parameters or without a parameter list, headers with
+   a requires after them or with a try before the body. */
+const CODE_CPP_LITERALS = [
+  /(?:u8|[uUL])?R"(?<delimiter>[^()\\\s]{0,16})\([\s\S]*?\)\k<delimiter>"/, // a raw string
+  /"(?:\\[\s\S]|[^"\\\n])*"?/, // one left open ends with its line
+  /'(?:\\[\s\S]|[^'\\\n]){1,32}'/,
+  /\.?\d(?:[eEpP][+-]|'(?=\w)|[\w.])*/, // a number, with ' between its digits
+];
+const CODE_CPP_TOKEN = new RegExp(
+  [
+    // Comments, a line joined to the next, and code left out
+    /(?<skipped>\/\/(?:\\\r?\n|[^\n])*|\/\*[\s\S]*?(?:\*\/|$)|\\\r?\n|…)/.source,
+    /(?<newline>\n)/.source,
+    `(?<literal>${CODE_CPP_LITERALS.map((pattern) => pattern.source).join("|")})`,
+    /(?<name>[A-Za-z_]\w*)/.source,
+    /(?<symbol>::|->|&&|\|\||\.\.\.|<<|<=>|[-+*/%&|^=!<>]=|[^\s\w])/.source,
+  ].join("|"),
+  "g"
+);
+const CODE_CPP_CLOSERS = new Map([
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+]);
+const CODE_CPP_TYPES = new Set(
+  "void bool _Bool char char8_t char16_t char32_t wchar_t short int long signed unsigned float double auto decltype typeof".split(" ")
+);
+// Words before the name of a type or namespace
+const CODE_CPP_INTRODUCERS = new Set("struct class union enum typename namespace using concept".split(" "));
+// Words of a declaration that name no type by themselves
+const CODE_CPP_QUALIFIERS = new Set(
+  (
+    "const volatile restrict constexpr consteval constinit static extern inline register mutable typedef virtual " +
+    "explicit friend export thread_local alignas noexcept override final template operator this " +
+    "public private protected _Atomic _Alignas _Noreturn _Thread_local __attribute__ __restrict"
+  ).split(" ")
+);
+// Words that never stand in a declaration: a statement that holds one is not a declaration
+const CODE_CPP_STATEMENT_WORDS = new Set(
+  (
+    "if else for while do switch case default goto return break continue throw try catch new delete sizeof alignof " +
+    "_Alignof typeid static_assert _Static_assert static_cast dynamic_cast const_cast reinterpret_cast " +
+    "co_return co_await co_yield nullptr true false"
+  ).split(" ")
+);
+const CODE_CPP_POINTERS = new Set(["*", "&", "&&"]);
+const CODE_CPP_TYPE_SYMBOLS = new Set([...CODE_CPP_POINTERS, CODE_SCOPE, "<", ">", ",", "...", "~", ":"]);
+// What can follow a declared name; undefined: the end of the block
+const CODE_CPP_DECLARATOR_ENDS = new Set(["=", ";", ",", "[", "(", "{", ")", ":", undefined]);
+// Words between the ) of a header and the body
+const CODE_CPP_HEADER_WORDS = new Set(
+  "const volatile noexcept override final throw mutable constexpr __attribute__".split(" ")
+);
+// Words that are part of a type, with a ( ) of their own
+const CODE_CPP_BRACKET_WORDS = new Set("decltype typeof alignas _Alignas _Atomic __attribute__".split(" "));
+const CODE_CPP_BODILESS = new Set(["0", "default", "delete"]); // after the = that ends a prototype
+// What a bracket holds. Functions are defined only in a namespace (or outside every brace) and in a class.
+const CODE_CONTEXT = {
+  namespace: "namespace",
+  class: "class",
+  enum: "enum",
+  block: "block", // statements: a function's body, a loop's
+  lambda: "lambda", // a lambda's body: the statement around it goes on after the }
+  values: "values", // the braces of an initialisation
+  group: "group", // ( ) and [ ]
+};
+
+/* How many tokens or open brackets a search looks at before it gives up.
+   Without it, a long block of unmatched brackets took seconds (30 s for
+   40,000 characters). Real code stays far below: more than this in one
+   template list or nesting is broken code. */
+const CODE_CPP_SEARCH_MAX = 500;
+
+class CodeCppNames {
+  constructor(code) {
+    this.tokens = []; // { text, start, isName, isLiteral, isLineStart }, without comments and preprocessor lines
+    this.directiveNames = []; // the name tokens of the preprocessor lines
+    this.macros = new Set(); // names defined by a #define
+    this.enumMembers = new Set();
+    this.scopedEnumMembers = new Set(); // those of an enum class, written Color::red outside its braces
+    this.enumEntries = new Set(); // token indexes of the members, wherever they stand in the braces of their enum
+    this.declared = new Set(); // names the block declares: one in capitals is no macro
+    this.functions = []; // { from, to, parameters }: token indexes, and the Set of names known between them
+    this.initialisedMembers = new Set(); // token indexes of the names in initialiser lists
+    this.bodies = new Map(); // token index of the { of a function's body -> its context
+    this.readTokens(code);
+    // using enum Color; lets the members of an enum class stand alone
+    this.hasUsingEnum = this.tokens.some(({ text }, index) => text === "using" && this.text(index + 1) === "enum");
+    this.closers = this.matchBrackets();
+    this.readStatements();
+  }
+
+  readTokens(code) {
+    let isLineStart = true;
+    let directive = null; // the names of the preprocessor line being read
+    for (const match of code.matchAll(CODE_CPP_TOKEN)) {
+      const { skipped, newline, literal, name } = match.groups;
+      if (skipped !== undefined) continue;
+      if (newline !== undefined) {
+        isLineStart = true;
+        directive = null;
+        continue;
+      }
+      const token = {
+        text: match[0],
+        start: match.index,
+        isName: name !== undefined,
+        isLiteral: literal !== undefined,
+        isLineStart,
+      };
+      if (isLineStart && token.text === "#") directive = [];
+      isLineStart = false;
+      if (!directive) {
+        this.tokens.push(token);
+      } else if (token.isName) {
+        directive.push(token.text);
+        this.directiveNames.push(token);
+        if (directive.length === 2 && directive[0] === "define") this.macros.add(token.text);
+      }
+    }
+  }
+
+  /* Opening bracket -> closing one, as token indexes. A missing bracket ends
+     with the { } around it, or with the block; a ) or ] without its opening
+     one is ignored. */
+  matchBrackets() {
+    const closers = new Map();
+    const open = [];
+    this.tokens.forEach(({ text }, index) => {
+      if (CODE_CPP_CLOSERS.has(text)) open.push(index);
+      if (text !== ")" && text !== "]" && text !== "}") return;
+      let depth = open.length - 1;
+      while (depth >= 0 && CODE_CPP_CLOSERS.get(this.text(open[depth])) !== text) {
+        if (this.text(open[depth]) === "{" || open.length - depth > CODE_CPP_SEARCH_MAX) return;
+        --depth;
+      }
+      if (depth < 0) return;
+      for (const opener of open.splice(depth)) closers.set(opener, index);
+    });
+    for (const opener of open) closers.set(opener, this.tokens.length);
+    return closers;
+  }
+
+  // The text of a token, undefined outside the block
+  text(index) {
+    return this.tokens[index]?.text;
+  }
+
+  // Whether a token is a name the code gives, not a word of the language
+  isOwnName(index) {
+    const token = this.tokens[index];
+    return (
+      token !== undefined &&
+      token.isName &&
+      !CODE_CPP_TYPES.has(token.text) &&
+      !CODE_CPP_INTRODUCERS.has(token.text) &&
+      !CODE_CPP_QUALIFIERS.has(token.text) &&
+      !CODE_CPP_STATEMENT_WORDS.has(token.text)
+    );
+  }
+
+  // Index of the > that closes the < at index, before limit; -1 when it is a comparison
+  angleEnd(index, limit) {
+    let depth = 0;
+    const end = Math.min(limit, index + CODE_CPP_SEARCH_MAX);
+    for (let at = index; at < end; ++at) {
+      const text = this.text(at);
+      if (text === "<") ++depth;
+      if (text === ">") --depth;
+      if (depth === 0) return at;
+      if (text === ";" || text === "||") return -1;
+      if (CODE_CPP_CLOSERS.has(text)) at = this.closers.get(at);
+    }
+    return -1;
+  }
+
+  newStatement(start) {
+    return {
+      start, // index of its first token
+      typeWords: 0, // names and built-in types seen so far
+      hasTypeWord: false, // const, int, struct...: only a declaration has one
+      hasAngle: false,
+      isExpression: false, // it holds something a declaration has only after its name
+      isDeclaration: false, // its first name is declared: the ones after a comma are too
+      isOperator: false, // it declares an operator, whose symbols are a name
+      introducer: null, // struct, enum, namespace, extern...
+      templateEnd: -1, // index of the > that ends template <...>
+    };
+  }
+
+  // Go through the block once, with the brackets around each token
+  readStatements() {
+    let context = { kind: CODE_CONTEXT.namespace, close: this.tokens.length, statement: this.newStatement(0) };
+    const outer = [];
+    for (let index = 0; index < this.tokens.length; ++index) {
+      const isClosing = outer.length > 0 && context.close === index;
+      while (outer.length > 0 && context.close === index) {
+        const { kind } = context;
+        context = outer.pop();
+        this.resumeStatement(context, kind, index);
+      }
+      if (isClosing) continue;
+
+      const { text } = this.tokens[index];
+      if (CODE_CPP_CLOSERS.has(text)) {
+        const kind = this.openBracket(index, context);
+        outer.push(context);
+        context = { kind, close: this.closers.get(index), statement: this.newStatement(index + 1) };
+      } else if (text === ";" || text === "}") {
+        // Braces that hold statements are no list of values
+        if (context.kind === CODE_CONTEXT.values) context.kind = CODE_CONTEXT.block;
+        context.statement = this.newStatement(index + 1);
+      } else if (text === ":" && this.isLabel(index, context.statement)) {
+        // A label for goto; the name in case NAME: is only used there
+        if (this.isOwnName(context.statement.start)) this.declared.add(this.text(index - 1));
+        context.statement = this.newStatement(index + 1);
+      } else {
+        this.readToken(index, context);
+      }
+    }
+  }
+
+  // The statement around a bracket that has just closed: over, or going on
+  resumeStatement(context, closedKind, index) {
+    if (closedKind === CODE_CONTEXT.block || closedKind === CODE_CONTEXT.namespace) {
+      context.statement = this.newStatement(index + 1);
+    } else if (closedKind === CODE_CONTEXT.class || closedKind === CODE_CONTEXT.enum) {
+      // A type, which can be followed by names: struct {...} first, second;
+      Object.assign(context.statement, { typeWords: 1, isExpression: false, introducer: null });
+    }
+  }
+
+  // case x:, default:, public: or a label for goto
+  isLabel(index, statement) {
+    const first = this.text(statement.start);
+    // enum : int {...} names no label
+    return first === "case" || (index === statement.start + 1 && !CODE_CPP_INTRODUCERS.has(first));
+  }
+
+  // Read what an opening bracket starts; returns the kind of its context
+  openBracket(index, context) {
+    const text = this.text(index);
+    if (text === "{") {
+      const kind = this.bodies.get(index) ?? this.braceKind(index, context.statement);
+      if (kind === CODE_CONTEXT.enum) this.readEnumMembers(index, context.statement.start);
+      return kind;
+    }
+    if (text === "(") this.readFunction(index, context);
+    if (text === "[") {
+      this.readBindings(index);
+      this.readLambda(index);
+    }
+    return CODE_CONTEXT.group;
+  }
+
+  // What the braces of a { that starts no function's body hold
+  braceKind(index, { start, introducer, isExpression }) {
+    if (introducer && !isExpression) {
+      if (introducer === "enum") return CODE_CONTEXT.enum;
+      return introducer === "namespace" || introducer === "extern" ? CODE_CONTEXT.namespace : CODE_CONTEXT.class;
+    }
+    const isBlock = index === start || [")", "else", "do", "try"].includes(this.text(index - 1));
+    return isBlock ? CODE_CONTEXT.block : CODE_CONTEXT.values;
+  }
+
+  // The names that start an entry of an enum's braces; start: the first token of its statement
+  readEnumMembers(open, start) {
+    const close = this.closers.get(open);
+    const words = this.tokens.slice(start, open).map(({ text }) => text);
+    const isScoped = ["class", "struct"].includes(words[words.indexOf("enum") + 1]);
+    const members = isScoped ? this.scopedEnumMembers : this.enumMembers;
+    let isEntryStart = true;
+    for (let index = open + 1; index < close; ++index) {
+      const text = this.text(index);
+      if (text === ";") return; // the } is missing
+      if (isEntryStart && this.isOwnName(index)) members.add(text);
+      // Inside the braces a member needs no Color:: before it, also in the value of another: dec << 1
+      if (members.has(text)) this.enumEntries.add(index);
+      isEntryStart = text === ",";
+      if (CODE_CPP_CLOSERS.has(text)) index = this.closers.get(index);
+    }
+  }
+
+  // Take one token that is no bracket and ends nothing into its statement
+  readToken(index, { kind, statement }) {
+    const { text, isName, isLiteral } = this.tokens[index];
+    if (index <= statement.templateEnd) {
+      if (this.isOwnName(index) && this.isOwnOrTypeWord(index - 1)) this.declared.add(text);
+      return;
+    }
+    if (!isName) {
+      if (text === "<") statement.hasAngle = true;
+      const isLinkage = isLiteral && this.text(index - 1) === "extern"; // extern "C"
+      if (isLinkage) statement.introducer = "extern";
+      if (!isLinkage && !statement.isOperator && !CODE_CPP_TYPE_SYMBOLS.has(text)) statement.isExpression = true;
+      return;
+    }
+    if (this.isOwnName(index)) {
+      if (this.isDeclaredAt(index, statement, kind)) {
+        this.declared.add(text);
+        statement.isDeclaration = true;
+      }
+      ++statement.typeWords;
+    } else if (CODE_CPP_STATEMENT_WORDS.has(text)) {
+      if (!statement.isOperator) statement.isExpression = true; // operator new is a name
+    } else if (text === "template") {
+      if (this.text(index + 1) === "<") statement.templateEnd = this.angleEnd(index + 1, this.tokens.length);
+    } else if (text === "operator") {
+      statement.isOperator = true;
+    } else {
+      if (CODE_CPP_TYPES.has(text)) ++statement.typeWords;
+      if (CODE_CPP_INTRODUCERS.has(text)) statement.introducer ??= text;
+      statement.hasTypeWord = true;
+    }
+  }
+
+  // Whether a token can stand before a declared name: a type, or a word such as struct
+  isOwnOrTypeWord(index) {
+    const text = this.text(index);
+    return this.isOwnName(index) || CODE_CPP_TYPES.has(text) || CODE_CPP_INTRODUCERS.has(text);
+  }
+
+  // Whether the statement declares the name at index: a variable, function, type or label
+  isDeclaredAt(index, statement, kind) {
+    const next = this.text(index + 1);
+    if (next === CODE_SCOPE) return false;
+    if (CODE_CPP_INTRODUCERS.has(this.text(index - 1))) return true;
+    // A pointer to a function: (*name)(...)
+    if (
+      kind === CODE_CONTEXT.group &&
+      index === statement.start + 1 &&
+      this.text(index - 1) === "*" &&
+      this.text(this.closers.get(index - 2) + 1) === "("
+    ) {
+      return true;
+    }
+    if (!CODE_CPP_DECLARATOR_ENDS.has(next)) return false;
+
+    let before = index - 1; // the token before the name, its Counter:: and its *, & and const
+    while (this.text(before) === CODE_SCOPE && this.isOwnName(before - 1)) before -= 2;
+    let hasPointer = false;
+    while (CODE_CPP_POINTERS.has(this.text(before)) || CODE_CPP_QUALIFIERS.has(this.text(before))) {
+      hasPointer ||= CODE_CPP_POINTERS.has(this.text(before));
+      --before;
+    }
+    if (before < statement.start) return false;
+    const beforeText = this.text(before);
+    if (beforeText === ",") return statement.isDeclaration;
+    if (statement.isExpression || statement.typeWords === 0) return false;
+    // Between ( ), a * NAME and a > NAME are calculations unless a word such as int, or an = after NAME, shows a declaration
+    const isDoubtful = next !== "=" && (hasPointer || beforeText === ">");
+    if (kind === CODE_CONTEXT.group && isDoubtful && !statement.hasTypeWord) return false;
+    return this.isOwnOrTypeWord(before) || beforeText === "}" || (beforeText === ">" && statement.hasAngle);
+  }
+
+  // Record the function whose parameter list opens at a "(", if it is one
+  readFunction(open, { kind, statement }) {
+    if (statement.isExpression || !(statement.isOperator || this.isOwnName(open - 1))) return;
+    if (this.initialisedMembers.has(open - 1)) return; // size(rows * cols) {: a member's value, not parameters
+    const list = this.readParameters(open);
+    if (!list) return;
+    const end = this.headerEnd(this.closers.get(open));
+    if (!end) return;
+
+    const hasType = statement.isOperator || this.hasTypeBefore(open - 1, statement);
+    const isAmongFunctions = kind === CODE_CONTEXT.namespace || kind === CODE_CONTEXT.class;
+    const isFunction = isAmongFunctions
+      ? end.body !== null || end.isBodiless || hasType || kind === CODE_CONTEXT.class || list.isCertain
+      : hasType && list.isCertain;
+    if (!isFunction) return;
+    end.members.forEach((member) => this.initialisedMembers.add(member));
+    this.addFunction(open, end, list.names, CODE_CONTEXT.block);
+  }
+
+  // Record the names of auto [first, second] = ..., whose [ is at index
+  readBindings(index) {
+    let before = index - 1;
+    while (CODE_CPP_POINTERS.has(this.text(before))) --before;
+    if (this.text(before) !== "auto") return;
+    for (let at = index + 1; at < this.closers.get(index); ++at) {
+      if (this.isOwnName(at)) this.declared.add(this.text(at));
+    }
+  }
+
+  // Record the parameters of a lambda whose [ ] opens at index: [captures](parameters) {
+  readLambda(index) {
+    const isSubscript =
+      this.isOwnName(index - 1) || this.tokens[index - 1]?.isLiteral || [")", "]", "operator"].includes(this.text(index - 1));
+    const open = this.closers.get(index) + 1;
+    if (isSubscript || this.text(open) !== "(") return;
+    const list = this.readParameters(open);
+    const end = this.headerEnd(this.closers.get(open));
+    if (list && end && end.body !== null) this.addFunction(open, end, list.names, CODE_CONTEXT.lambda);
+  }
+
+  addFunction(open, { body, last }, names, bodyKind) {
+    if (body !== null) this.bodies.set(body, bodyKind);
+    this.functions.push({ from: open, to: body === null ? last : this.closers.get(body), parameters: names });
+    names.forEach((name) => this.declared.add(name));
+  }
+
+  // Whether a type stands before a function's name, which can be qualified: int Shape::area
+  hasTypeBefore(nameIndex, statement) {
+    let first = nameIndex;
+    let nameCount = 1;
+    while (this.text(first - 1) === CODE_SCOPE && this.isOwnName(first - 2)) {
+      first -= 2;
+      ++nameCount;
+    }
+    return this.text(first - 1) !== CODE_SCOPE && statement.typeWords > nameCount;
+  }
+
+  /* What follows the ) of a parameter list: { body, last, members }, where
+     body is the index of the { or null, last the header's last token, and
+     members the names of an initialiser list; isBodiless when = 0, = default
+     or = delete ends it. null: no function's header. */
+  headerEnd(close) {
+    let index = close + 1;
+    let isInReturnType = false; // after ->
+    const limit = index + CODE_CPP_SEARCH_MAX;
+    while (index < this.tokens.length) {
+      if (index > limit) return null;
+      const text = this.text(index);
+      const isAttribute = text === "[" && this.text(index + 1) === "[";
+      if (text === "->") {
+        isInReturnType = true;
+      } else if (text === "{" || text === ";" || text === "=" || text === ":") {
+        break;
+      } else if (isAttribute || (text === "(" && (isInReturnType || CODE_CPP_HEADER_WORDS.has(this.text(index - 1))))) {
+        index = this.closers.get(index);
+      } else if (!isInReturnType && !CODE_CPP_HEADER_WORDS.has(text) && text !== "&" && text !== "&&") {
+        if (!this.tokens[index].isLineStart) return null;
+        break; // a list of headers, one per line, without the ;
+      }
+      ++index;
+    }
+    const text = this.text(index);
+    const isBodiless = text === "=" && CODE_CPP_BODILESS.has(this.text(index + 1));
+    if (text === "{") return { body: index, last: index, members: [] };
+    if (text === ":") return this.readInitialisers(index);
+    if (text === "=" && !isBodiless) return null;
+    return { body: null, last: index - 1, members: [], isBodiless };
+  }
+
+  // The initialiser list after a constructor's header, as headerEnd() returns it
+  readInitialisers(colon) {
+    const members = [];
+    let index = colon;
+    do {
+      ++index; // past the : or the comma
+      while (this.isOwnName(index) || this.text(index) === CODE_SCOPE || this.text(index) === "<") {
+        if (this.text(index) === "<") {
+          index = this.angleEnd(index, this.tokens.length);
+          if (index < 0) return null;
+        }
+        ++index;
+      }
+      if (this.text(index) !== "(" && this.text(index) !== "{") return null;
+      members.push(index - 1);
+      index = this.closers.get(index) + 1;
+      if (this.text(index) === "...") ++index;
+    } while (this.text(index) === ",");
+    if (this.text(index) === "{") return { body: index, last: index, members };
+    const isCutShort = index >= this.tokens.length || this.text(index) === ";";
+    return isCutShort ? { body: null, last: index - 1, members } : null;
+  }
+
+  /* The names in the parameter list that opens at a "(": { names, isCertain },
+     isCertain when one of them can be nothing but a parameter. null when the
+     list holds an expression, so it belongs to a call. */
+  readParameters(open) {
+    const close = this.closers.get(open);
+    const names = new Set();
+    let isCertain = false;
+    let start = open + 1;
+    for (let index = start; index <= close; ++index) {
+      const text = this.text(index);
+      if (index === close || text === ",") {
+        const parameter = this.readParameter(start, index);
+        if (!parameter) return null;
+        if (parameter.name) names.add(parameter.name);
+        isCertain ||= parameter.isCertain;
+        start = index + 1;
+      } else if (CODE_CPP_CLOSERS.has(text)) {
+        index = Math.min(this.closers.get(index), close - 1); // a bracket left open ends with the list
+      } else if (text === "<") {
+        index = Math.max(this.angleEnd(index, close), index);
+      }
+    }
+    return { names, isCertain };
+  }
+
+  // One parameter, the tokens from start up to end: { name, isCertain }, name null when it has none; null: an expression
+  readParameter(start, end) {
+    let typeWords = 0;
+    let hasTypeWord = false;
+    let last = -1; // the last token outside [ ]: the name, if there is one
+    for (let index = start; index < end && this.text(index) !== "="; ++index) {
+      const { text, isName } = this.tokens[index];
+      if (text === "[") {
+        index = this.closers.get(index);
+        continue;
+      }
+      if (text === "(") {
+        if (CODE_CPP_BRACKET_WORDS.has(this.text(last))) {
+          index = this.closers.get(index);
+          continue;
+        }
+        return this.readFunctionParameter(index, last, { typeWords, hasTypeWord });
+      }
+      if (text === "<") {
+        index = this.angleEnd(index, end);
+        if (index < 0) return null;
+      } else if (this.isOwnName(index)) {
+        ++typeWords;
+      } else if (isName) {
+        if (CODE_CPP_STATEMENT_WORDS.has(text)) return null;
+        if (CODE_CPP_TYPES.has(text)) ++typeWords;
+        hasTypeWord = true;
+      } else if (!CODE_CPP_POINTERS.has(text) && text !== CODE_SCOPE && text !== "...") {
+        return null;
+      }
+      last = index;
+    }
+    const isNamed = this.isOwnName(last) && this.text(last - 1) !== CODE_SCOPE && typeWords > 1;
+    if (!isNamed) return { name: null, isCertain: false };
+    return { name: this.text(last), isCertain: hasTypeWord || !CODE_CPP_POINTERS.has(this.text(last - 1)) };
+  }
+
+  /* A parameter with a "(" after its type: a pointer or reference to a
+     function or array, int (*compare)(int, int), or a function, int
+     compare(int, int). last is the token before the "(", the words are
+     those before it. */
+  readFunctionParameter(open, last, { typeWords, hasTypeWord }) {
+    if (typeWords === 0) return null;
+    const close = this.closers.get(open);
+    let isPointer = false;
+    let index = open + 1;
+    while (index < close) {
+      const text = this.text(index);
+      if (CODE_CPP_POINTERS.has(text)) {
+        isPointer = true;
+      } else if (this.isOwnName(index) && this.text(index + 1) === CODE_SCOPE) {
+        ++index; // a pointer to a member: Shape::*
+      } else if (!CODE_CPP_QUALIFIERS.has(text)) {
+        break;
+      }
+      ++index;
+    }
+    const after = this.text(close + 1);
+    if (isPointer && (after === "(" || after === "[")) {
+      const isNamed = index < close && this.isOwnName(index);
+      return { name: isNamed ? this.text(index) : null, isCertain: isNamed };
+    }
+    if (this.isOwnName(last)) {
+      // Not std::move(x), a call
+      if (typeWords < 2 || this.text(last - 1) === CODE_SCOPE) return null;
+      return { name: this.text(last), isCertain: hasTypeWord || !CODE_CPP_POINTERS.has(this.text(last - 1)) };
+    }
+    return this.tokens[last].isName ? { name: null, isCertain: false } : null; // void(int), or a calculation
+  }
+
+  // Whether a name is a macro: defined in the block, or in capitals and not declared in it
+  isMacro(name) {
+    if (this.macros.has(name)) return true;
+    return CODE_CONSTANT_NAME.test(name) && !CODE_CAPITAL_TYPES.has(name) && !this.declared.has(name);
+  }
+
+  /* Position in the text -> class, for every name outside comments and
+     strings; on a preprocessor line only for the macros */
+  roles() {
+    const roles = new Map();
+    for (const { text, start } of this.directiveNames) {
+      if (this.isMacro(text)) roles.set(start, CODE_MACRO_CLASS);
+    }
+    const functions = [...this.functions].sort((first, second) => first.from - second.from);
+    const enclosing = []; // the functions around the current token, the innermost last
+    let nextFunction = 0;
+    this.tokens.forEach((token, index) => {
+      while (functions[nextFunction]?.from === index) enclosing.push(functions[nextFunction++]);
+      while (enclosing.length > 0 && enclosing[enclosing.length - 1].to < index) enclosing.pop();
+      if (token.isName) roles.set(token.start, this.roleAt(index, enclosing));
+    });
+    return roles;
+  }
+
+  /* The part of roles() for the names Prism calls functions, which keep the
+     function color unless they are a macro, a parameter, or a member in an
+     initialiser list. There a base class looks the same, so only a name
+     without :: that starts with a small letter or _ counts as a member. */
+  callRoles(roles) {
+    const callRoles = new Map([...roles].filter(([, role]) => role === CODE_MACRO_CLASS || role === CODE_PARAMETER_CLASS));
+    for (const index of this.initialisedMembers) {
+      const { text, start } = this.tokens[index];
+      const isMember = /^[a-z_]/.test(text) && this.text(index - 1) !== CODE_SCOPE;
+      if (isMember) callRoles.set(start, roles.get(start));
+    }
+    return callRoles;
+  }
+
+  // The class of the name at a token index, inside the functions given
+  roleAt(index, enclosing) {
+    const name = this.text(index);
+    const before = this.text(index - 1);
+    if (this.text(index + 1) === CODE_SCOPE) return CODE_NAMESPACE_CLASS;
+    if (this.macros.has(name)) return CODE_MACRO_CLASS;
+    if (before === "." || before === "->" || this.initialisedMembers.has(index)) return CODE_VAR_CLASS;
+    if (before !== CODE_SCOPE && enclosing.some(({ parameters }) => parameters.has(name))) return CODE_PARAMETER_CLASS;
+    const isScopedMember = this.scopedEnumMembers.has(name) && (before === CODE_SCOPE || this.hasUsingEnum);
+    if (this.enumMembers.has(name) || isScopedMember || this.enumEntries.has(index)) return CODE_ENUM_MEMBER_CLASS;
+    // Only a name used by itself: after ::, one in capitals belongs to a type or namespace
+    return before !== CODE_SCOPE && this.isMacro(name) ? CODE_MACRO_CLASS : CODE_VAR_CLASS;
+  }
+}
+
 class CodeColors {
   constructor(plugin) {
     this.app = plugin.app;
-    this.languageOfFence = new Map(); // fence name -> language id, only for languages turned on
+    /* fence name -> language id, only for languages turned on. Filled here,
+       before apply(): that one waits for the layout, and a note reopened at
+       startup can render before it, which left its C/C++ names plain until
+       the next render (2026-12-30). */
+    this.languageOfFence = this.languagesOn(plugin.settings);
     this.cmakeNames = []; // Prism's cmake name patterns (global), empty until Prism has loaded
 
     plugin.registerEditorExtension(this.editorExtension());
@@ -8170,14 +8838,20 @@ class CodeColors {
     plugin.registerMarkdownPostProcessor((el) => this.wrapNames(el));
   }
 
-  /* The language toggles, read by apply() on every setting change: the
-     editors are tagged again only when the set of languages changed */
-  setLanguages(settings) {
+  // The fence names of the languages turned on, each with its language id
+  languagesOn(settings) {
     const languageOfFence = new Map();
     for (const language of CODE_LANGUAGES) {
       if (!settings[language.key]) continue;
       for (const fence of language.fences) languageOfFence.set(fence, language.id);
     }
+    return languageOfFence;
+  }
+
+  /* The language toggles, read by apply() on every setting change: the
+     editors are tagged again only when the set of languages changed */
+  setLanguages(settings) {
+    const languageOfFence = this.languagesOn(settings);
     const changed = [...languageOfFence.keys()].join() !== [...this.languageOfFence.keys()].join();
     this.languageOfFence = languageOfFence;
     if (changed) this.refreshEditors();
@@ -8336,34 +9010,57 @@ class CodeColors {
     observer.observe(code, { attributes: true, attributeFilter: ["class"] });
   }
 
-  // Only the text directly under <code> is unhighlighted: tokens, strings and comments sit in spans
+  // Give every name of a highlighted block its class, once
   wrapCode(code) {
     if (code.hasAttribute(CODE_WRAPPED_ATTR)) return;
     code.setAttribute(CODE_WRAPPED_ATTR, "");
+    const names = new CodeCppNames(code.textContent);
+    const roles = names.roles();
+    const callRoles = names.callRoles(roles);
+    let position = 0; // of the node in the block's text
     for (const node of [...code.childNodes]) {
-      if (node.nodeType === Node.TEXT_NODE) this.wrapText(node);
+      const { length } = node.textContent;
+      // Only the text directly under <code> is unhighlighted: tokens, strings and comments sit in spans
+      if (node.nodeType === Node.TEXT_NODE) {
+        this.wrapText(node, position, roles);
+      } else {
+        this.markCalls(node, position, callRoles);
+      }
+      position += length;
     }
   }
 
-  // Replace a text node by its text with every name in a span
-  wrapText(textNode) {
+  // Mark the names of a Prism token that it calls functions and callRoles does not; it can hold other tokens
+  markCalls(tokenEl, start, callRoles) {
+    if (tokenEl.nodeType !== Node.ELEMENT_NODE) return;
+    if (tokenEl.classList.contains(CODE_FUNCTION_TOKEN_CLASS)) {
+      const role = callRoles.get(start);
+      if (role) tokenEl.classList.add(role);
+      return;
+    }
+    let position = start;
+    for (const node of tokenEl.childNodes) {
+      this.markCalls(node, position, callRoles);
+      position += node.textContent.length;
+    }
+  }
+
+  // Replace a text node, at a position in the block's text, by its text with every name in a span
+  wrapText(textNode, position, roles) {
     const text = textNode.data;
-    const matches = [...text.matchAll(CODE_NAME)];
-    if (matches.length === 0) return;
     const fragment = document.createDocumentFragment();
     let last = 0;
-    for (const match of matches) {
-      const start = match.index;
-      const end = start + match[0].length;
-      fragment.append(text.slice(last, start));
-      // The :: may start this text or the next node (Prism's double-colon token)
-      const after = end < text.length ? text.slice(end) : textNode.nextSibling?.textContent ?? "";
+    for (const match of text.matchAll(CODE_NAME)) {
+      const role = roles.get(position + match.index);
+      if (!role) continue; // in a comment or string that Prism did not mark
+      fragment.append(text.slice(last, match.index));
       const span = document.createElement("span");
-      span.className = after.startsWith(CODE_SCOPE) ? CODE_NAMESPACE_CLASS : CODE_VAR_CLASS;
+      span.className = role;
       span.textContent = match[0];
       fragment.append(span);
-      last = end;
+      last = match.index + match[0].length;
     }
+    if (last === 0) return; // no name
     fragment.append(text.slice(last));
     textNode.replaceWith(fragment);
   }

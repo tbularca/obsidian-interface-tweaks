@@ -80,6 +80,8 @@ An entry follows its file or folder when you rename or move it in Obsidian. Chec
 
 The palette has darker colors for light mode, so the code stays readable on a light background.
 
+In Reading view, C/C++ parameters, macros, enum members and variables each get their own color.
+
 Languages: C/C++, Python, Java, JavaScript/TypeScript, LaTeX, Bash/shell, HTML/XML, CSS, PHP, SQL, JSON/YAML/config and Docker/CMake/nginx.
 
 ### Note tools
@@ -196,6 +198,10 @@ Needs Obsidian 1.13.1 or later.
 The plugin has no build step: `main.js` is the source. Its header comment and the comment above each class explain how each tweak works. Settings are saved by Obsidian in `data.json` next to it, which this repository does not track.
 
 The plugin is developed inside the vault, in `.obsidian/plugins/obsidian-interface-tweaks/`. This repository is a copy synced from there; changes made here directly are overwritten by the next sync.
+
+## Credits
+
+The look of the settings pages is inspired by [Callout Studio](https://github.com/Callout-Studio/obsidian) by Niv Libovitch, released under the [BSD Zero Clause License (0BSD)](https://github.com/Callout-Studio/obsidian/blob/HEAD/LICENSE).
 
 ## License
 

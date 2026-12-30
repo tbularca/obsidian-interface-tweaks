@@ -1,9 +1,9 @@
 {
   "id": "obsidian-interface-tweaks",
   "name": "Interface Tweaks",
-  "version": "3.10.0",
+  "version": "3.11.0",
   "minAppVersion": "1.13.1",
-  "description": "Small interface tweaks for text, figures, note tools, sidebars, the status bar and PDFs, each with its own toggle. Version 3.10.0.",
+  "description": "Small interface tweaks for text, figures, note tools, sidebars, the status bar and PDFs, each with its own toggle. Version 3.11.0.",
   "author": "Tudor Bularca",
   "isDesktopOnly": false
 }
