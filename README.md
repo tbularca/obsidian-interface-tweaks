@@ -138,7 +138,7 @@ A picture larger than its tab can be dragged.
 
 ## The settings page
 
-A color opens a window with a live preview, in light and in dark mode. Pick one color for both modes or one for each, and its strength where that applies. Nothing changes outside the window until you save.
+A color opens a window with a live preview, in light and in dark mode. Pick one color for both modes or one for each, and its strength where that applies. Nothing changes outside the window until you save. While a typed color is not valid, Save is dimmed; pressing it takes you to the field, which says what is wrong.
 
 <p align="center">
   <picture>
