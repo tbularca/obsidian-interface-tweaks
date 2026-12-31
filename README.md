@@ -127,7 +127,7 @@ File colors can also follow rules, by tag, folder or file. Add them under Color 
 | Zoom with Ctrl + wheel | Zooms the current tab with Ctrl + wheel, outside notes, while the Zoom button is on |
 | Word count details on hover | Shows words, characters, lines, paragraphs, figures and links when you point at the word count, after a delay you choose; the tooltip is light in light mode |
 | Git menu | Opens a menu when you click the Git plugin's branch name: commit, sync, pull, push, branches, history |
-| Status bar on Android | Shows the status bar on Android, where Obsidian hides it, at the bottom edge of the screen |
+| Status bar on Android | Shows the status bar on Android, where Obsidian hides it, as a rounded bar at the bottom right |
 | Hide backlinks count, Hide properties count, Hide sync icon, Hide Editing Toolbar button, Hide Git status icon | Hide these items, each with its own switch |
 
 A picture larger than its tab can be dragged.

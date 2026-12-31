@@ -3285,21 +3285,30 @@ ${calloutColorRules(settings)}${calloutShapeRules(settings)}`;
    navigation bar sits (app.css: .mobile-navbar, height --navbar-height, at
    bottom 0 above the safe area), so it is lifted above it. A tablet has no
    such bar (body.is-tablet .mobile-navbar), and a phone hides it while a
-   note is scrolled (.is-hidden-nav): there the status bar reaches the edge
-   of the screen, and only its content stays above the safe area, where
-   Android draws its gesture line. Lifted as a whole, it floated over the
-   text (2026-12-31). The sample bars on the settings page have the
-   same class, so only the bar in the app's own container is meant. */
+   note is scrolled (.is-hidden-nav): there it stands right above the safe
+   area, where Android draws its gesture line.
+   Its shape is a pill with a border all around (2026-12-31, chosen
+   from four pictures). Stretched down to the edge of the screen it was a tall
+   gray block, since that area is higher than the bar. The sample bars on the
+   settings page have the same class, so only the bar in the app's own
+   container is meant. */
 const CSS_ANDROID_STATUS_BAR = () => !Platform.isAndroidApp ? "" : `
 .is-mobile .status-bar {
   display: flex;
-  bottom: calc(var(--navbar-height) + var(--safe-area-inset-bottom));
+}
+
+.is-mobile .app-container .status-bar {
+  bottom: calc(var(--navbar-height) + var(--safe-area-inset-bottom) + var(--size-4-1));
+  inset-inline-end: var(--size-4-3);
+  padding: var(--size-4-1) 10px;
+  border-width: 1px;
+  border-radius: 999px;
+  box-shadow: var(--shadow-s);
 }
 
 body.is-tablet .app-container .status-bar,
 body.is-phone.is-hidden-nav .app-container .status-bar {
-  bottom: 0;
-  padding-bottom: calc(var(--safe-area-inset-bottom) + var(--size-4-1));
+  bottom: calc(var(--safe-area-inset-bottom) + var(--size-4-1));
 }
 `;
 
@@ -5353,6 +5362,8 @@ function drawRuleEntry(row, rule, replace, plugin) {
   if (colorCss(rule.color) === null) row.setErrorMessage("Not a valid color: this rule is skipped.");
 }
 
+const TIGHT_ROW_PADDING_PX = 10; // half of Obsidian's (1.16.2 app.css: --setting-items-padding-y, 20 px)
+
 /* The tab in Settings: the shared one, and for an item of GROUPS with a
    `preview` ({ draw, stays }, as a group's) an example right above its box.
    Every example stays in view until the next one takes its place
@@ -5377,6 +5388,16 @@ class InterfaceSettingTab extends TweaksSettingTab {
     return super.groupBoxes(group).flatMap((box) => {
       const item = items.get(box.id);
       return item === undefined ? [box] : [this.itemPreviewBox(item), { ...box, heading: undefined }];
+    });
+  }
+
+  // The rows of an item with many of them (`hasTightRows`) stand closer
+  // together on a phone or tablet (2026-12-31); a computer keeps Obsidian's space
+  subRow(item, sub, draw) {
+    if (!item.hasTightRows || !Platform.isMobile) return super.subRow(item, sub, draw);
+    return super.subRow(item, sub, (row) => {
+      draw(row);
+      row.settingEl.style.paddingBlock = `${TIGHT_ROW_PADDING_PX}px`;
     });
   }
 
@@ -5625,6 +5646,7 @@ const GROUPS = [
           "The PDF export (md2pdf) prints the default colours, with corners and a border of its own, not the ones set below.",
         ],
         css: CSS_SUBTLE_CALLOUTS,
+        hasTightRows: true, // 18 of them (InterfaceSettingTab)
         preview: { draw: drawCalloutSample, stays: true }, // of the next item too
         sliders: [
           { key: "calloutBg", name: "Background strength", unit: "%", min: 0, max: 20, step: 1, default: 6 },
@@ -6012,10 +6034,10 @@ const GROUPS = [
         heading: "On Android",
         endsExample: true,
         name: "Status bar on Android",
-        short: "Shows the status bar on Android, at the bottom of the screen.",
+        short: "Shows the status bar on Android, as a rounded bar at the bottom right.",
         desc: [
           "Obsidian hides the status bar on phones and tablets; this shows it on Android,",
-          "with the font size and zoom buttons: on a tablet at the edge of the screen, on a phone above the navigation bar.",
+          "with the font size and zoom buttons, as a rounded bar at the bottom right, above the navigation bar.",
           "",
           "Does nothing on desktop and iOS.",
         ],
