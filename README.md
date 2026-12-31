@@ -122,7 +122,7 @@ File colors can also follow rules, by tag, folder or file. Add them under Color 
 
 | Tweak | What it does |
 |---|---|
-| Font size button | Changes the font size from the status bar, between the limits and in the steps you choose; on a phone or tablet the names on the tab and above the note keep their size |
+| Font size button | Changes the font size from the status bar, between the limits and in the steps you choose; only the text of notes changes, on a phone or tablet too |
 | Zoom button | Zooms the current tab, in the steps you choose: a note, a PDF, a picture or another file |
 | Zoom with Ctrl + wheel | Zooms the current tab with Ctrl + wheel, outside notes, while the Zoom button is on |
 | Word count details on hover | Shows words, characters, lines, paragraphs, figures and links when you point at the word count, after a delay you choose; the tooltip is light in light mode |

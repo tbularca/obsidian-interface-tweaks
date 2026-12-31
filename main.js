@@ -3588,21 +3588,17 @@ const CSS_MOBILE_PANEL = `
 `;
 
 /* On a phone or tablet Obsidian sizes its interface by the text's font size
-   (1.16.2 app.css: .is-mobile, --font-preferred-size), so the name on the tab and
-   the one above the note grew with the text (2026-12-31). Here they keep
-   the size they have at 16 px, Obsidian's default; the system's own text
-   scale still counts. The rest of the interface follows as before. */
-const CSS_MOBILE_NAMES = `
+   (1.16.2 app.css: .is-mobile, --font-preferred-size), so tab names, the file
+   list, menus and the status bar grew with the text (2026-12-31). Here the
+   four sizes of the interface keep their values at 16 px, Obsidian's default,
+   with the same factors; a computer has fixed ones too. The text of a note has
+   a size of its own, and the system's text scale still counts. */
+const CSS_MOBILE_INTERFACE_SIZE = `
 body.is-mobile {
-  --file-header-font-size: calc(15px * var(--preferred-text-scale, 1));
-}
-
-body.is-tablet {
-  --tab-font-size: calc(12.8px * var(--preferred-text-scale, 1));
-}
-
-body.is-phone .view-header-title {
-  font-size: calc(16px * var(--preferred-text-scale, 1));
+  --font-ui-smaller: calc(16px * 0.8 * var(--preferred-text-scale, 1));
+  --font-ui-small: calc(16px * 0.937 * var(--preferred-text-scale, 1));
+  --font-ui-medium: calc(16px * var(--preferred-text-scale, 1));
+  --font-ui-large: calc(16px * 1.2 * var(--preferred-text-scale, 1));
 }
 `;
 
@@ -6075,9 +6071,9 @@ const GROUPS = [
           "",
           "The limits and the step below apply to the slider, the arrows and the commands. Obsidian's own font size controls keep theirs.",
           "",
-          "On a phone or tablet the names on the tab and above the note keep their size, as on a computer.",
+          "On a phone or tablet only the text of notes changes; the file list, menus and the rest keep their size, as on a computer.",
         ],
-        css: () => CSS_FONT_SIZE_PANEL() + (Platform.isMobile ? CSS_MOBILE_NAMES : ""),
+        css: () => CSS_FONT_SIZE_PANEL() + (Platform.isMobile ? CSS_MOBILE_INTERFACE_SIZE : ""),
         // The ranges keep min < FONT_SIZE_DEFAULT < max, inside the 10 to 30 px Obsidian accepts
         sliders: [
           { key: "fontSizeMin", name: "Smallest size", unit: "px", min: 10, max: 15, step: 1, default: 10 },
