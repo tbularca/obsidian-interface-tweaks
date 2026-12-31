@@ -4291,7 +4291,18 @@ const CALLOUT_SAMPLES = [
   "> [!example] Example\n> Gray with subtle callouts.",
 ];
 
-const drawCalloutSample = (plugin, sampleEl) => drawNoteColumns(plugin, sampleEl, CALLOUT_SAMPLES, "1fr 1fr", { withMargins: false });
+function drawCalloutSample(plugin, sampleEl) {
+  const notes = drawNoteColumns(plugin, sampleEl, CALLOUT_SAMPLES, "1fr 1fr", { withMargins: false });
+  // On a phone or tablet they do wrap: there this example alone is not justified (2026-12-31)
+  const alignLeft = () => {
+    for (const paragraphEl of sampleEl.querySelectorAll("p")) paragraphEl.style.setProperty("text-align", "start", "important");
+  };
+  const refresh = async () => {
+    await notes.refresh();
+    if (Platform.isMobile) alignLeft();
+  };
+  return { refresh, release: notes.release };
+}
 
 // A plain drawing in the figure's place, gray so it suits light and dark mode
 const FIGURE_SAMPLE_SVG = [
@@ -5362,8 +5373,6 @@ function drawRuleEntry(row, rule, replace, plugin) {
   if (colorCss(rule.color) === null) row.setErrorMessage("Not a valid color: this rule is skipped.");
 }
 
-const TIGHT_ROW_PADDING_PX = 10; // half of Obsidian's (1.16.2 app.css: --setting-items-padding-y, 20 px)
-
 /* The tab in Settings: the shared one, and for an item of GROUPS with a
    `preview` ({ draw, stays }, as a group's) an example right above its box.
    Every example stays in view until the next one takes its place
@@ -5388,16 +5397,6 @@ class InterfaceSettingTab extends TweaksSettingTab {
     return super.groupBoxes(group).flatMap((box) => {
       const item = items.get(box.id);
       return item === undefined ? [box] : [this.itemPreviewBox(item), { ...box, heading: undefined }];
-    });
-  }
-
-  // The rows of an item with many of them (`hasTightRows`) stand closer
-  // together on a phone or tablet (2026-12-31); a computer keeps Obsidian's space
-  subRow(item, sub, draw) {
-    if (!item.hasTightRows || !Platform.isMobile) return super.subRow(item, sub, draw);
-    return super.subRow(item, sub, (row) => {
-      draw(row);
-      row.settingEl.style.paddingBlock = `${TIGHT_ROW_PADDING_PX}px`;
     });
   }
 
@@ -5646,7 +5645,6 @@ const GROUPS = [
           "The PDF export (md2pdf) prints the default colours, with corners and a border of its own, not the ones set below.",
         ],
         css: CSS_SUBTLE_CALLOUTS,
-        hasTightRows: true, // 18 of them (InterfaceSettingTab)
         preview: { draw: drawCalloutSample, stays: true }, // of the next item too
         sliders: [
           { key: "calloutBg", name: "Background strength", unit: "%", min: 0, max: 20, step: 1, default: 6 },
