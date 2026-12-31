@@ -620,6 +620,21 @@ const CSS_UNIT = /^(?:px|r?em|%)$/; // written right after the number; any other
 const SLIDER_VALUE_SELECTOR = ".slider-value"; // the text Obsidian prints beside a slider (1.16.2 app.css)
 const sliderText = ({ unit }, value) => `${value}${CSS_UNIT.test(unit) ? "" : " "}${unit}`;
 
+/* A round thumb on a slider, on Android only (2026-12-31: "the marker
+   on the bars is too tall, make it a ball"). There Obsidian's own is a line
+   4 px wide and 44 px tall (1.16.2 app.css: .is-android); its track stays. */
+const ROUND_THUMB_PX = 26;
+
+function roundSliderThumb(sliderEl) {
+  if (!Platform.isAndroidApp) return;
+  sliderEl.setCssProps({
+    "--slider-thumb-width": `${ROUND_THUMB_PX}px`,
+    "--slider-thumb-height": `${ROUND_THUMB_PX}px`,
+    "--slider-thumb-radius": "50%",
+    "--slider-thumb-scale-active": "1.15",
+  });
+}
+
 /* A color input on a row. Obsidian's component reports a color only once
    the picker closes ("change", 1.15.1 app.js); the element's own "input"
    event reports it while it is dragged (MDN: input type="color"). */
@@ -684,6 +699,8 @@ const SMALL_EXAMPLE_GAP_PX = 4; // between the title bar and that box, where the
 const EXAMPLE_GLIDE_MS = 90; // in this time an example covers about two thirds of the way to its new size
 const EXAMPLE_FRAME_MAX_MS = 40; // a late frame counts as this long, so the glide does not jump
 const EXAMPLE_GLIDE_END = 0.004; // of the whole way: this near, it is there
+const MOBILE_FADE_MS = 150; // of an example that changes its size or is sent away, on a phone or tablet
+const MOBILE_SWITCH_BACK_PX = 12; // the small example gives way to the full one this much later than it came
 const STAYING_EXAMPLE = "data-staying-example"; // on the box of every example of the page that stays
 
 const EXAMPLE_ROOM = "data-example-room"; // on the empty element at the end of a page (addRoom)
@@ -721,6 +738,13 @@ const sizeBetween = (full, small, share) => full + (small - full) * share;
    A page that ends before its last example has its small size gets the
    missing room at its end, or the example would stop half way.
 
+   On a phone or tablet nothing is laid out again on the way (2026-12-31: "jumpy, jittery and laggy"): the page scrolls there without
+   waiting for this code, so a size set on every frame is always late. The
+   example scrolls away at its full size until only the height of the small
+   one is left in view, where it sticks; there the small one takes its place,
+   once, with a short fade. The next example slides over this one, and one
+   that is sent away fades out.
+
    shrinkSample(share) lays the sample out between its full size (0) and its
    small one (1); its height has to follow the share evenly. Called once the
    page is in the window; returns { update, release }: update after the
@@ -733,6 +757,7 @@ function keepInView(rowEl, shrinkSample) {
   const titleBarEl = pageEl.querySelector(".setting-page-titlebar");
   const headingEl = groupEl.querySelector(":scope > .setting-item-heading");
   const { win } = groupEl;
+  const { isMobile, isPhone } = Platform;
   const heightOf = (el) => el.getBoundingClientRect().height;
 
   let share = null; // as laid out now
@@ -758,6 +783,8 @@ function keepInView(rowEl, shrinkSample) {
     share = newShare;
     const isFull = share === 0;
     itemEl.style.padding = isFull ? "" : `${sizeBetween(sizes.padding, SMALL_EXAMPLE_PADDING_PX, share)}px`;
+    // The box's corners are rounder on mobile: with less room at the sides they would cut the sample
+    if (isMobile) itemEl.style.paddingInline = isFull ? "" : `${sizes.paddingInline}px`;
     if (headingEl) {
       Object.assign(headingEl.style, {
         height: isFull ? "" : `${sizeBetween(sizes.heading, 0, share)}px`,
@@ -768,6 +795,30 @@ function keepInView(rowEl, shrinkSample) {
       });
     }
     shrinkSample(share);
+  };
+
+  // The end of place on a phone or tablet: only styles that stay the same
+  // while the page scrolls, except at the few points where something switches
+  const placeOnMobile = ({ hasRoom, isOut }) => {
+    const { top, start, way, full } = sizes;
+    const shadows = ["0 var(--size-4-2) var(--size-4-2) 0 var(--settings-background)"];
+    // A phone's title bar is see-through (1.16.2 app.css): the rows that have
+    // passed the example would show behind the title
+    if (isPhone && share === 1) shadows.push(`0 -${top}px 0 0 var(--settings-background)`);
+    Object.assign(groupEl.style, {
+      position: hasRoom ? "sticky" : "",
+      top: hasRoom ? `${share === 0 ? top - way : top}px` : "",
+      opacity: isOut ? "0" : "",
+      visibility: isOut ? "hidden" : "",
+      transition: `opacity ${MOBILE_FADE_MS}ms, visibility ${MOBILE_FADE_MS}ms`,
+      zIndex: hasRoom ? "1" : "",
+      backgroundColor: hasRoom ? "var(--settings-background)" : "",
+      boxShadow: hasRoom ? shadows.join(", ") : "",
+    });
+    if (pageEl.scrollTop < start) return;
+    // The full example passes under the title bar; the small one lies over the bar's shadow
+    if (titleBarEl) titleBarEl.style.zIndex = share === 0 || isPhone ? "2" : "";
+    if (!isOut) pageEl.style.scrollPaddingTop = hasRoom ? `${top + full - way}px` : "";
   };
 
   // ms: the time since the last step of a glide; without it, straight to the
@@ -781,7 +832,11 @@ function keepInView(rowEl, shrinkSample) {
     const { top, start, way, full, gap } = sizes;
     const small = full - way;
     const hasRoom = pageEl.clientHeight - top - small >= ROOM_UNDER_EXAMPLE_PX;
-    const goal = hasRoom && way > 0 ? Math.min(1, Math.max(0, (pageEl.scrollTop - start) / way)) : 0;
+    const scrolled = pageEl.scrollTop - start; // since the example reached the title bar
+    let goal = hasRoom && way > 0 ? Math.min(1, Math.max(0, scrolled / way)) : 0;
+    // One of the two sizes; back to the full one a little later, so a finger
+    // resting at that point does not switch it to and fro
+    if (isMobile) goal = goal > 0 && scrolled >= way - (share === 1 ? MOBILE_SWITCH_BACK_PX : 1) ? 1 : 0;
     const newShare = glided(share, goal);
     // Too much room first: with too little for a moment, a page near its end is
     // scrolled back by the browser
@@ -792,14 +847,20 @@ function keepInView(rowEl, shrinkSample) {
        example gave up. Set before the page's length is read below */
     groupEl.style.marginBottom = share > 0 ? `${full - sizes.height + gap}px` : "";
     const next = nextEnd();
-    const overlap = hasRoom ? Math.max(0, top + sizes.height - next.top) : 0;
+    // On mobile the full example, too, shows only the height of the small one once it sticks
+    const shownHeight = isMobile ? small : sizes.height;
+    const overlap = hasRoom ? Math.max(0, top + shownHeight - next.top) : 0;
     // The last settings of a page cannot come up to the example: they count as
     // reached at the page's end
     const scrollLeft = pageEl.scrollHeight - pageEl.clientHeight - pageEl.scrollTop;
     const isAtLast = next.top < Infinity && scrollLeft <= PAGE_END_PX && pageEl.scrollTop > start && share === goal;
     const goneGoal = !next.isExample && hasRoom && (overlap > 0 || isAtLast) ? 1 : 0;
     gone = glided(gone, goneGoal);
-    const pushed = next.isExample ? overlap : gone * sizes.height; // px it is moved up
+    const pushed = next.isExample ? overlap : gone * shownHeight; // px it is moved up
+    if (isMobile) {
+      placeOnMobile({ hasRoom, isOut: pushed >= shownHeight });
+      return true;
+    }
     Object.assign(groupEl.style, {
       position: hasRoom ? "sticky" : "",
       top: hasRoom ? `${top - pushed}px` : "",
@@ -845,6 +906,7 @@ function keepInView(rowEl, shrinkSample) {
       full,
       gap: nextEl ? parseFloat(win.getComputedStyle(nextEl).marginTop) || 0 : 0,
       padding: parseFloat(win.getComputedStyle(itemEl).paddingTop) || 0,
+      paddingInline: parseFloat(win.getComputedStyle(itemEl).paddingInlineStart) || 0,
       heading: headingEl?.offsetHeight ?? 0,
       headingGap: headingEl ? parseFloat(win.getComputedStyle(headingEl).marginBottom) || 0 : 0,
       // How far the page is scrolled when the example reaches the title bar
@@ -888,9 +950,16 @@ function keepInView(rowEl, shrinkSample) {
   const askFrame = () => {
     frame ??= win.requestAnimationFrame(glide);
   };
+  const placeAndFade = () => {
+    const oldShare = share;
+    place();
+    const isMotionOk = !win.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (share !== oldShare && isMotionOk) itemEl.animate([{ opacity: 0.2 }, { opacity: 1 }], MOBILE_FADE_MS);
+  };
   // On a scroll, a new size or a changed sample
   const update = () => {
     if (!isAsMeasured()) measure();
+    else if (isMobile) placeAndFade();
     else if (win.matchMedia("(prefers-reduced-motion: reduce)").matches) place();
     else askFrame();
   };
@@ -905,9 +974,10 @@ function keepInView(rowEl, shrinkSample) {
     pageEl.removeEventListener("scroll", update);
     setShare(0);
     groupEl.removeAttribute(STAYING_EXAMPLE);
-    const cleared = ["position", "top", "clipPath", "visibility", "zIndex", "backgroundColor", "boxShadow", "marginBottom"];
+    const cleared = ["position", "top", "clipPath", "visibility", "zIndex", "backgroundColor", "boxShadow", "marginBottom", "opacity", "transition"];
     for (const property of cleared) groupEl.style[property] = "";
     pageEl.style.scrollPaddingTop = "";
+    if (isMobile && titleBarEl) titleBarEl.style.zIndex = "";
   };
   return { update, release };
 }
@@ -1664,7 +1734,8 @@ class TweaksSettingTab extends PluginSettingTab {
   // Obsidian prints the value beside the slider (setDisplayFormat, public API since 1.13.0)
   drawSlider(row, slider) {
     this.describeSubRow(row, slider, sliderText(slider, slider.default));
-    row.addSlider((control) =>
+    row.addSlider((control) => {
+      roundSliderThumb(control.sliderEl);
       control
         .setLimits(slider.min, slider.max, slider.step)
         .setValue(this.plugin.settings[slider.key])
@@ -1676,8 +1747,8 @@ class TweaksSettingTab extends PluginSettingTab {
           this.refreshPreview();
           this.refreshResetArrows();
           this.saveSliderSoon();
-        })
-    );
+        });
+    });
     // Beside a long name "6 letters" would break into two lines
     const valueEl = row.controlEl.querySelector(SLIDER_VALUE_SELECTOR);
     if (valueEl) valueEl.style.whiteSpace = "nowrap";
@@ -2577,6 +2648,7 @@ class ColorSettings {
             this.draft.strength = percent;
             this.changed();
           });
+        roundSliderThumb(slider.sliderEl);
       })
     );
   }
@@ -3207,21 +3279,27 @@ ${calloutColorRules(settings)}${calloutShapeRules(settings)}`;
    status bar on every platform (app.js creates the .status-bar element
    unconditionally) and hides it on mobile only with app.css
    .is-mobile .status-bar { display: none }. Showing it brings back the
-   plugins' status bar buttons (font size, zoom). There is no body class for
-   Android, only Platform.isAndroidApp, so the CSS is empty everywhere else.
+   plugins' status bar buttons (font size, zoom). The CSS is empty on every
+   other system (Platform.isAndroidApp).
    The bar is position: fixed at bottom 0, where the phone's bottom
    navigation bar sits (app.css: .mobile-navbar, height --navbar-height, at
-   bottom 0 above the safe area), so it is lifted above it; tablets hide that
-   navigation bar (body.is-tablet .mobile-navbar), so there it is lifted only
-   above the safe area. Untested on a device: the offset may need tuning. */
+   bottom 0 above the safe area), so it is lifted above it. A tablet has no
+   such bar (body.is-tablet .mobile-navbar), and a phone hides it while a
+   note is scrolled (.is-hidden-nav): there the status bar reaches the edge
+   of the screen, and only its content stays above the safe area, where
+   Android draws its gesture line. Lifted as a whole, it floated over the
+   text (2026-12-31). The sample bars on the settings page have the
+   same class, so only the bar in the app's own container is meant. */
 const CSS_ANDROID_STATUS_BAR = () => !Platform.isAndroidApp ? "" : `
 .is-mobile .status-bar {
   display: flex;
   bottom: calc(var(--navbar-height) + var(--safe-area-inset-bottom));
 }
 
-body.is-tablet .status-bar {
-  bottom: var(--safe-area-inset-bottom);
+body.is-tablet .app-container .status-bar,
+body.is-phone.is-hidden-nav .app-container .status-bar {
+  bottom: 0;
+  padding-bottom: calc(var(--safe-area-inset-bottom) + var(--size-4-1));
 }
 `;
 
@@ -3473,10 +3551,37 @@ const CSS_HIDDEN_PROPERTIES = (settings) => {
   return `${selectors.join(",\n")} { display: none !important; }`;
 };
 
+/* The same panel on a phone or tablet, where Obsidian's buttons are tall pills
+   with wide sides (1.16.2 app.css): they broke the title into three lines and
+   ran out of the zoom panel (2026-12-31). */
+const CSS_MOBILE_PANEL = `
+.is-mobile .interface-tweaks-font-panel {
+  width: 310px;
+}
+
+.is-mobile .interface-tweaks-font-panel .interface-tweaks-font-row {
+  white-space: nowrap;
+}
+
+.is-mobile .interface-tweaks-font-panel .interface-tweaks-font-row button {
+  height: 32px;
+  padding: 0 12px;
+  font-size: var(--font-ui-small);
+}
+
+.is-mobile .interface-tweaks-font-panel .interface-tweaks-font-steps button {
+  padding: 6px 10px;
+}
+
+.is-mobile .interface-tweaks-font-panel input[type="range"] {
+  margin: 14px 0 8px;
+}
+`;
+
 /* Font size button (2026-11-11): the look of the status bar button and of
    the panel it opens (class FontSizeButton, end of file). Theme variables,
    so it follows light and dark mode. Present only while the toggle is on. */
-const CSS_FONT_SIZE_PANEL = () => `
+const CSS_FONT_SIZE_PANEL = () => `${Platform.isMobile ? CSS_MOBILE_PANEL : ""}
 .interface-tweaks-font-button {
   display: flex;
   align-items: center;
@@ -3561,10 +3666,21 @@ const CSS_ZOOM_PANEL = () =>
 /* Character count on hover (2026-12-01): the word count core plugin
    fills its status bar item with two segments, words then characters
    (1.15.1 app.js: wordEl, then charEl, both span.status-bar-item-segment),
-   so the second one is the character count. */
+   so the second one is the character count.
+   In light mode the tooltip is light (2026-12-31): Obsidian's own are
+   dark in both modes (1.16.2 app.css: --tooltip-color #FAFAFA). The arrow
+   takes its color from --background-modifier-message, here the border's. */
+const WORD_COUNT_TOOLTIP_CLASS = "interface-tweaks-word-count-tooltip";
 const CSS_WORD_COUNT_DETAILS = () => `
 .status-bar-item.plugin-word-count .status-bar-item-segment:nth-child(2) {
   display: none;
+}
+
+.theme-light .tooltip.${WORD_COUNT_TOOLTIP_CLASS} {
+  --background-modifier-message: var(--background-modifier-border-hover);
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border-hover);
+  color: var(--text-normal);
 }
 `;
 
@@ -4051,7 +4167,8 @@ function drawTwoSizes(sampleEl, drawFull, drawSmall) {
   const parts = [drawFull(fullEl) ?? {}, drawSmall(smallEl) ?? {}];
   let share = 0;
 
-  for (const el of [fullEl, smallEl]) el.style.transition = `opacity ${TWO_SIZES_FADE_MS}ms, visibility ${TWO_SIZES_FADE_MS}ms`;
+  // On mobile the box fades as a whole (keepInView)
+  if (!Platform.isMobile) for (const el of [fullEl, smallEl]) el.style.transition = `opacity ${TWO_SIZES_FADE_MS}ms, visibility ${TWO_SIZES_FADE_MS}ms`;
   const setShown = (el, isShown) => Object.assign(el.style, { opacity: isShown ? "1" : "0", visibility: isShown ? "" : "hidden" });
   const shrink = (newShare) => {
     share = newShare;
@@ -4689,7 +4806,7 @@ function drawWordCountTooltip(plugin, sampleEl, tooltipText) {
   const stageEl = createPanelSample(sampleEl);
   stageEl.style.alignItems = "center"; // a tooltip stands over the middle of its item
   const delayEl = stageEl.createDiv({ cls: "setting-item-description" });
-  const tooltipEl = stageEl.createDiv({ cls: `tooltip mod-top ${STYLED_TOOLTIP_CLASS}`, text: tooltipText });
+  const tooltipEl = stageEl.createDiv({ cls: `tooltip mod-top ${STYLED_TOOLTIP_CLASS} ${WORD_COUNT_TOOLTIP_CLASS}`, text: tooltipText });
   Object.assign(tooltipEl.style, { position: "relative", left: "auto", transform: "none", animation: "none" });
   tooltipEl.createDiv({ cls: "tooltip-arrow" });
   plugin.styledTooltips.styleTooltip(tooltipEl);
@@ -5895,10 +6012,10 @@ const GROUPS = [
         heading: "On Android",
         endsExample: true,
         name: "Status bar on Android",
-        short: "Shows the status bar on Android, above the bottom navigation bar.",
+        short: "Shows the status bar on Android, at the bottom of the screen.",
         desc: [
           "Obsidian hides the status bar on phones and tablets; this shows it on Android,",
-          "with the font size and zoom buttons, above the bottom navigation bar.",
+          "with the font size and zoom buttons: on a tablet at the edge of the screen, on a phone above the navigation bar.",
           "",
           "Does nothing on desktop and iOS.",
         ],
@@ -6696,9 +6813,19 @@ function createFontSizePanel(parentEl, { step, set }) {
   // The class "slider" gives the input Obsidian's own slider look
   const sliderEl = mainEl.createEl("input", { cls: "slider" });
   sliderEl.type = "range";
+  roundSliderThumb(sliderEl);
   // "input" fires on every step of the drag, so the text resizes live
   sliderEl.addEventListener("input", () => set(Number(sliderEl.value)));
   return { panelEl, titleEl, sliderEl };
+}
+
+/* The colored part of a panel's slider, up to its thumb: Obsidian sets it only
+   for sliders of its own component (1.16.2 app.js, updateDisplay). On mobile
+   only: on a computer the panels stay as they are (2026-12-31). */
+function fillPanelSlider(sliderEl) {
+  if (!Platform.isMobile) return;
+  const [min, max, value] = [sliderEl.min, sliderEl.max, sliderEl.value].map(Number);
+  sliderEl.setCssProps({ "--slider-fill-ratio": String(max > min ? (value - min) / (max - min) : 0) });
 }
 
 // The slider of a font size panel with the limits and the step of the settings; show the size again after it
@@ -6711,6 +6838,7 @@ function limitFontSizeSlider(sliderEl, { fontSizeMin, fontSizeMax, fontSizeStep 
 function showFontSize({ titleEl, sliderEl }, size) {
   titleEl.setText(`Font size: ${size} px`);
   sliderEl.value = String(size);
+  fillPanelSlider(sliderEl);
 }
 
 class FontSizeButton {
@@ -6916,6 +7044,7 @@ function createZoomPanel(parentEl, { step, set, fit }) {
   // The class "slider" gives the input Obsidian's own slider look
   const sliderEl = mainEl.createEl("input", { cls: "slider" });
   sliderEl.type = "range";
+  roundSliderThumb(sliderEl);
   sliderEl.min = String(ZOOM_MIN);
   sliderEl.max = String(ZOOM_MAX);
   sliderEl.step = String(ZOOM_SLIDER_STEP);
@@ -6934,6 +7063,7 @@ function createZoomPanel(parentEl, { step, set, fit }) {
 function showZoom({ titleEl, sliderEl }, zoom) {
   titleEl.setText(`Zoom: ${zoom}%`);
   sliderEl.value = String(zoom);
+  fillPanelSlider(sliderEl);
 }
 
 // The zoom one zoomStep in (direction 1) or out (-1), inside the slider's limits
@@ -7585,7 +7715,7 @@ class WordCountDetails {
     setTooltip(itemEl, this.tooltipText(itemEl), {
       placement: "top",
       delay: this.plugin.settings.wordCountDelay, // hover time before it shows; kept in data-tooltip-delay
-      classes: [STYLED_TOOLTIP_CLASS], // its lines laid out by StyledTooltips
+      classes: [STYLED_TOOLTIP_CLASS, WORD_COUNT_TOOLTIP_CLASS], // its lines laid out by StyledTooltips
     });
   }
 

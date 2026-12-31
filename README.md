@@ -125,9 +125,9 @@ File colors can also follow rules, by tag, folder or file. Add them under Color 
 | Font size button | Changes the font size from the status bar, between the limits and in the steps you choose |
 | Zoom button | Zooms the current tab, in the steps you choose: a note, a PDF, a picture or another file |
 | Zoom with Ctrl + wheel | Zooms the current tab with Ctrl + wheel, outside notes, while the Zoom button is on |
-| Word count details on hover | Shows words, characters, lines, paragraphs, figures and links when you point at the word count, after a delay you choose |
+| Word count details on hover | Shows words, characters, lines, paragraphs, figures and links when you point at the word count, after a delay you choose; the tooltip is light in light mode |
 | Git menu | Opens a menu when you click the Git plugin's branch name: commit, sync, pull, push, branches, history |
-| Status bar on Android | Shows the status bar on Android, where Obsidian hides it |
+| Status bar on Android | Shows the status bar on Android, where Obsidian hides it, at the bottom edge of the screen |
 | Hide backlinks count, Hide properties count, Hide sync icon, Hide Editing Toolbar button, Hide Git status icon | Hide these items, each with its own switch |
 
 A picture larger than its tab can be dragged.
@@ -149,7 +149,7 @@ A color opens a window with a live preview, in light and in dark mode. Pick one 
   </picture>
 </p>
 
-At the top of each page, an example shows what the settings below it do, and follows them while you change them. On the longer pages, some settings have an example of their own right above them. While you scroll, an example stays at the top in a smaller version, until the next one takes its place or you reach settings that change nothing in it. On Code colors, Not justified and Not hyphenated it scrolls away with the page. You can use the font size and zoom panels in theirs: nothing outside the example changes.
+At the top of each page, an example shows what the settings below it do, and follows them while you change them. On the longer pages, some settings have an example of their own right above them. While you scroll, an example stays at the top in a smaller version, until the next one takes its place or you reach settings that change nothing in it. On a phone or tablet it scrolls away and then stays in its smaller version, without the steps between. On Code colors, Not justified and Not hyphenated it scrolls away with the page. You can use the font size and zoom panels in theirs: nothing outside the example changes.
 
 Each tweak has a one-line summary. Hold the pointer on the info button beside it for the full explanation.
 
