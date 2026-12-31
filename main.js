@@ -6,7 +6,7 @@
 
    How a toggle works: every tweak that has CSS owns a <style> element, present
    in the page only while its toggle is on. Some tweaks also run code
-   (pdfViewportMarker, paragraphNumbers, wordCountDetails, keepEditingToolbar, fileColors, sideFiguresFullRender). Turning a toggle off undoes its tweak at once; disabling
+   (pdfViewportMarker, paragraphNumbers, wordCountDetails, keepEditingToolbar, fileColors, sideFiguresFullRender, centerFigures). Turning a toggle off undoes its tweak at once; disabling
    the plugin undoes all. Tweaks with numbers (widths, margins) have sliders, shown under their toggle only while it is on; the
    CSS is rebuilt from the settings on every change.
 
@@ -44,6 +44,10 @@
    Side figures, hidden folders and files (here since 2026-12-30):
    CSS_SIDE_FIGURES and CSS_HIDDEN_ROWS. A note with side figures is also
    kept fully rendered; details above class FullyRenderedNotes.
+
+   Centered figures (2026-12-31): every plain figure with its caption, or
+   only those written ![[figure.svg|center]]. Reading view only; details
+   above FIGURE_CLASS.
 
    Colors and lists (2026-12-30): a color in the settings is a color value
    (above colorParts), picked in a window with a live preview; a list, such as
@@ -3064,6 +3068,51 @@ const CSS_SIDE_FIGURES = (settings) => `
 }
 `;
 
+/* Centered figures in Reading view (2026-12-31), two toggles that
+   work without each other and without the side figures.
+
+   A figure is a paragraph: the image, and its caption on the next line. The
+   mark in ![[figure.svg|center]] is enough to find one (it becomes the
+   embed's alt). A plain figure cannot be found in CSS: a selector does not
+   see text, so an image alone on its line and an image inside a sentence
+   look the same to it. markFigures puts FIGURE_CLASS on the first kind only.
+
+   The places are those of CSS_SIDE_FIGURES: the note itself and callouts,
+   not lists or quotes. A paragraph that holds a side figure is left to it.
+   The selectors are more specific than all of CSS_ALIGN, which sets
+   text-align on every paragraph and again on those after a side figure. */
+const FIGURE_CLASS = "interface-tweaks-figure"; // on the paragraph of a figure, while centerFigures is on
+
+const centeredParagraphs = (paragraph) => `
+.markdown-preview-section > div > ${paragraph}:not(:has(.internal-embed[alt="left"], .internal-embed[alt="right"])),
+.markdown-preview-view .callout-content > ${paragraph}:not(:has(.internal-embed[alt="left"], .internal-embed[alt="right"])) {
+  text-align: center;
+}
+`;
+
+const CSS_CENTER_FIGURES = () => centeredParagraphs(`p.${FIGURE_CLASS}:has(> .image-embed)`);
+const CSS_CENTER_MARKED_FIGURES = () => centeredParagraphs('p:has(> .image-embed[alt="center"])');
+
+/* True for a paragraph with nothing but embeds on its first line and at
+   most one line, the caption, under it. More lines are text that follows
+   the figure without an empty line, and text must not be centered. */
+function isFigureParagraph(paragraphEl) {
+  const lines = [[]];
+  for (const node of paragraphEl.childNodes) {
+    if (node.nodeName === "BR") lines.push([]);
+    else if (node.textContent.trim() !== "" || node.matches?.(".internal-embed")) lines[lines.length - 1].push(node);
+  }
+  const [figureLine] = lines;
+  return lines.length <= 2 && figureLine.length > 0 && figureLine.every((node) => node.matches?.(".internal-embed"));
+}
+
+// Mark the figures of one rendered block, for CSS_CENTER_FIGURES
+function markFigures(el) {
+  for (const paragraphEl of el.querySelectorAll("p")) {
+    if (isFigureParagraph(paragraphEl)) paragraphEl.classList.add(FIGURE_CLASS);
+  }
+}
+
 /* Subtle callouts (both views): every callout in paler colours (2026-12-22; until then only the two gray types below), and worked
    examples and (!) remarks in gray instead of Obsidian's purple and cyan.
 
@@ -4108,9 +4157,11 @@ const TEXT_SAMPLE_SMALL_PROSE = [
 const TEXT_SAMPLE_SMALL_MATH = ["Math in a line, $A = \\pi r^2$:", "$$x^2 + y^2 = r^2$$"].join("\n\n");
 
 /* The callouts have an example of their own: the settings for them are far
-   under the text's, and the example in view is the last one passed (keepInView) */
+   under the text's, and the example in view is the last one passed (keepInView).
+   Each text fits on one line: a justified line that wraps in so narrow a
+   callout gets wide gaps (2026-12-31) */
 const CALLOUT_SAMPLES = [
-  "> [!note] Note\n> A callout in the color of its type.",
+  "> [!note] Note\n> In the color of its type.",
   "> [!example] Example\n> Gray with subtle callouts.",
 ];
 
@@ -5254,7 +5305,7 @@ class InterfaceSettingTab extends TweaksSettingTab {
 const GROUPS = [
   {
     name: "Text",
-    desc: "Width, alignment, spacing, hyphenation, side figures and callouts.",
+    desc: "Width, alignment, spacing, hyphenation, figures and callouts.",
     preview: { draw: drawTextSample, stays: true },
     items: [
       {
@@ -5405,6 +5456,43 @@ const GROUPS = [
           "",
           "Needs notes with side figures.",
         ],
+      },
+      {
+        key: "centerFigures",
+        /* This item and the next: a box of their own with no title and no
+           example (2026-12-31). An empty heading starts a box, and
+           Obsidian draws no title for it (1.16.2 app.js) */
+        heading: "",
+        endsExample: true,
+        default: false, // it moves the figures of every note
+        name: "Center all figures",
+        short: "Every figure and its caption in the middle of the text. Reading view only.",
+        desc: [
+          "Puts every figure in the middle of the text, together with its caption. The notes stay as they are.",
+          "",
+          "A figure is an image alone on its line: ![[figure.svg]]",
+          "Its caption, if it has one, goes on the next line, with an empty line after it.",
+          "An image inside a sentence, a list or a quote stays in its place, and so do figures marked |left or |right.",
+          "",
+          "Works in Reading view only.",
+        ],
+        css: CSS_CENTER_FIGURES,
+      },
+      {
+        key: "centerMarkedFigures",
+        default: false, // like the other ways to place a figure
+        name: "Center marked figures",
+        short: "Write |center after the figure's name: ![[figure.svg|center]]. Reading view only.",
+        desc: [
+          "Puts a single figure in the middle of the text, together with its caption.",
+          "",
+          "How to mark a figure: ![[figure.svg|center]]",
+          "Its caption, if it has one, goes on the next line, with an empty line after it.",
+          "In a list or a quote the mark does nothing.",
+          "",
+          "Works in Reading view only, also while Center all figures is off.",
+        ],
+        css: CSS_CENTER_MARKED_FIGURES,
       },
       {
         key: "subtleCallouts",
@@ -6204,6 +6292,10 @@ module.exports = class InterfaceTweaks extends Plugin {
     // File colors: one <style>, the explorer's menu and the note index followed while on
     this.fileColors = new FileColors(this);
     this.app.workspace.onLayoutReady(() => this.fileColors.setEnabled(this.settings.fileColors));
+    // Centered figures: marked only while the toggle is on; apply() re-renders when it changes
+    this.registerMarkdownPostProcessor((el) => {
+      if (this.settings.centerFigures) markFigures(el);
+    });
     // Side figures: their notes kept fully rendered, one workspace listener while on
     this.fullyRenderedNotes = new FullyRenderedNotes(this);
     this.app.workspace.onLayoutReady(() => this.fullyRenderedNotes.setEnabled(this.settings.sideFiguresFullRender));
@@ -6335,7 +6427,7 @@ module.exports = class InterfaceTweaks extends Plugin {
   // ---- Hyphenation ----
 
   /* The settings that decide what the post-processors add (soft hyphens,
-     paragraph numbers); apply() re-renders when this changes */
+     paragraph numbers, FIGURE_CLASS); apply() re-renders when this changes */
   hyphSignature() {
     const settings = this.settings;
     return JSON.stringify([
@@ -6345,6 +6437,7 @@ module.exports = class InterfaceTweaks extends Plugin {
       settings.englishFolders,
       settings.otherNotesLanguage,
       settings.paragraphNumbers,
+      settings.centerFigures,
       settings.codeColorsCpp, // the C/C++ names wrapped by CodeColors
       settings[NO_HYPHEN_KEY] && EXCLUSION_KINDS.map((kind) => settings[exclusionKey(NO_HYPHEN_KEY, kind)]),
     ]);

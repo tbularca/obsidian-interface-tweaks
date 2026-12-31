@@ -43,6 +43,8 @@ Each heading below is a page of the plugin's settings.
 | Hyphenation | Splits long words at the end of a line, in English or Romanian (Reading view only) |
 | Side figures | Puts a figure beside the text: `![[figure.svg\|left]]` or `![[figure.svg\|right]]`, with the caption on the next line, in the width and at the distance you choose (Reading view only; off until you turn it on) |
 | Keep notes with side figures fully rendered | Keeps such a note from jumping while you scroll |
+| Center all figures | Puts every figure in the middle of the text, with its caption on the next line; images inside a sentence, a list or a quote stay in place (Reading view only; off until you turn it on) |
+| Center marked figures | Centers a single figure: `![[figure.svg\|center]]`, with the caption on the next line (Reading view only; off until you turn it on) |
 | Subtle callouts | Gives callouts paler colors, and lets you choose the color of each type, the corner radius and the border width |
 | Callouts without scrollbars | Lets a callout grow as tall as its content |
 
